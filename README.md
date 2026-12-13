@@ -4,6 +4,9 @@ Windows notifications pop out of Fenn's island instead of the corner of the
 screen. Click one to open the chat it came from, reply right in the bubble,
 take calls, and keep a messages-style history in the island.
 
+> **New in 1.4.1:** the bubble no longer blinks under Fenn's pill when the
+> pill is always on top and doesn't auto-hide.
+>
 > **New in 1.4.0:** every notification opens its own chat, however old and
 > however often clicked · apps come up instantly · Discord chats open through
 > Windows' notification center or Discord's quick switcher · an **Apps** tab
@@ -262,6 +265,14 @@ Nook contributors). Color emoji are [Twemoji](https://github.com/jdecked/twemoji
 graphics (CC-BY 4.0, © Twitter, Inc. and other contributors), downloaded at runtime.
 
 ## Changelog
+
+**1.4.1**
+- Fixed: with Fenn's pill **always on top** and **not auto-hidden**, a new
+  bubble could blink for up to a second, with the pill drawn over it. Fenn
+  puts itself back on top whenever a fullscreen window opens or closes
+  (e.g. the Snipping Tool's overlay, just as its "copied" notification
+  comes in); the bubble and the unread marker now go straight back over
+  it instead of waiting for their once-a-second check.
 
 **1.4.0**
 - **Every notification opens its own chat**, however old and however often
