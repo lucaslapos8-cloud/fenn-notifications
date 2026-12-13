@@ -1017,6 +1017,12 @@ public class Bubble : Window {
             hwnd = new WindowInteropHelper(this).Handle;
             NoActivate(true);
         };
+
+        // Fenn just raised itself over us: back on top, the bubble last.
+        FennWatch.Raised += () => {
+            if (marker != null) marker.KeepOnTop();
+            if (IsVisible) KeepOnTop();
+        };
     }
 
     // ------------------------------------------------------------------ window bits
@@ -1301,6 +1307,7 @@ public class Bubble : Window {
         compact.BeginAnimation(OpacityProperty, null); compact.Opacity = 0;
         BeginAnimation(OpacityProperty, null);
         Opacity = 1;
+        FennWatch.Ensure();
         if (!IsVisible) Show();
         KeepOnTop();
         HookMouse(true);
@@ -1579,6 +1586,42 @@ public class Bubble : Window {
     }
 }
 
+// Fenn puts its own windows back on top of every other topmost window when
+// the foreground switches to or from a fullscreen window (it checks whether
+// to hide in fullscreen): e.g. when the Snipping Tool's overlay closes, just
+// as its "copied" notification comes in. Its pill then covered the bubble
+// until our next once-a-second KeepOnTop. Each of those raises fires
+// EVENT_OBJECT_REORDER from Fenn's process, so the bubble and the marker go
+// straight back on top instead. Only Fenn's process is watched, and Fenn
+// doesn't react to our raises, so the two never ping-pong.
+public static class FennWatch {
+    delegate void WinEventProc(IntPtr hook, uint ev, IntPtr hwnd, int obj, int child, uint thread, uint time);
+    [DllImport("user32.dll")] static extern IntPtr SetWinEventHook(uint min, uint max, IntPtr mod, WinEventProc proc, uint pid, uint tid, uint flags);
+    [DllImport("user32.dll")] static extern bool UnhookWinEvent(IntPtr hook);
+    static WinEventProc proc;  // kept alive while the hook may call it
+    static IntPtr hook;
+    static System.Diagnostics.Process fenn;
+    public static event Action Raised;
+
+    /// Hooks Fenn's process, again when Fenn restarted. Call on the UI thread:
+    /// the events arrive through its message loop. Cheap when nothing changed.
+    public static void Ensure() {
+        try {
+            if (fenn != null && !fenn.HasExited) return;
+            if (hook != IntPtr.Zero) { UnhookWinEvent(hook); hook = IntPtr.Zero; }
+            if (fenn != null) fenn.Dispose();
+            fenn = null;
+            var all = System.Diagnostics.Process.GetProcessesByName("fenn");
+            for (int i = 1; i < all.Length; i++) all[i].Dispose();
+            if (all.Length == 0) return;
+            fenn = all[0];
+            if (proc == null) proc = (h, ev, w, obj, child, th, t) => { var r = Raised; if (r != null) r(); };
+            // EVENT_OBJECT_REORDER, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS
+            hook = SetWinEventHook(0x8004, 0x8004, IntPtr.Zero, proc, (uint)fenn.Id, 0, 0x0002);
+        } catch { }
+    }
+}
+
 // Where Fenn's notch is, from Fenn's own settings (sent by main.py from
 // config.toml). Fenn spans its window across the top of the chosen monitor's
 // work area and rests a 140 x 34 pill in it: left, centre or right, `margin`
@@ -1698,12 +1741,17 @@ public class Marker : Window {
         tick.Tick += (s, e) => {
             Update();
             ticks++;
-            // Fenn re-raises its own full-width window now and then; stay above it.
-            if (shown && hwnd != IntPtr.Zero && ticks % 4 == 0) SetWindowPos(hwnd, new IntPtr(-1), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010);
+            // Fenn re-raises its own full-width window now and then; stay above it
+            // (FennWatch catches those at once; this is the fallback).
+            if (ticks % 4 == 0) { KeepOnTop(); FennWatch.Ensure(); }
             if (Environment.GetEnvironmentVariable("FENN_MARKER_DEBUG") == "1" && ticks % 7 == 0)
                 Bubble.Say("debug|marker shown=" + shown + " style=" + style + " n=" + n + " gap=" + gapX + " pill=" + FennLayout.Pill());
         };
         tick.Start();
+    }
+
+    public void KeepOnTop() {
+        if (shown && hwnd != IntPtr.Zero) SetWindowPos(hwnd, new IntPtr(-1), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010);
     }
 
     public void Set(string newStyle, int number, Color accent, bool isDark) {
