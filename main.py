@@ -20,6 +20,7 @@ import urllib.parse
 
 import deeplinks
 import fenn
+import memtrim
 import winnotif as wn
 
 # Fenn's protocol is UTF-8 JSON lines. Fenn sets PYTHONIOENCODING for plugins,
@@ -1732,6 +1733,7 @@ threading.Thread(target=wn._shortcut_activators, daemon=True).start()  # warm th
 threading.Thread(target=lambda: bubble.send("hide"), daemon=True).start()  # start the window early
 
 app.every(0.35, poll)
+memtrim.start()  # an idle bubble.ps1 gives its memory back
 app.every(1.0, check_fenn_config)  # Fenn's settings: follow moves, margin and shape changes
 check_fenn_config(force=True)
 
