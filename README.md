@@ -4,6 +4,8 @@ Windows notifications pop out of Fenn's island instead of the corner of the
 screen. Click one to open the chat it came from, reply right in the bubble,
 take calls, and keep a messages-style history in the island.
 
+> **New in 1.4.2:** much lighter while idle: about 40 MB less in Task Manager.
+>
 > **New in 1.4.1:** the bubble no longer blinks under Fenn's pill when the
 > pill is always on top and doesn't auto-hide.
 >
@@ -233,6 +235,9 @@ ringtone and volume. For a quieter app, use its volume slider.
 - **Calls** are recognised by the toast's call scenario or ringtone, call
   buttons, a call tag, or words like "Incoming call". Ringtones play in the
   bubble window (WPF MediaPlayer).
+- **Memory:** `memtrim.py` gives the plugin's and the bubble's idle memory back
+  to Windows after 30 quiet seconds (`EmptyWorkingSet`); Windows hands it
+  straight back when a notification comes in.
 - **Helpers for more apps** live in `deeplinks.py`:
   - `HELPERS`: exact chat links, tried first (Beeper);
   - `FALLBACKS`: a link that gets close, used when nothing exact works
@@ -265,6 +270,11 @@ Nook contributors). Color emoji are [Twemoji](https://github.com/jdecked/twemoji
 graphics (CC-BY 4.0, © Twitter, Inc. and other contributors), downloaded at runtime.
 
 ## Changelog
+
+**1.4.2**
+- Much lighter while idle: the plugin and its bubble window give memory they
+  aren't using back to Windows after 30 quiet seconds. In Task Manager it
+  drops from about 40 MB to about 5 MB; the bubble shows just as fast.
 
 **1.4.1**
 - Fixed: with Fenn's pill **always on top** and **not auto-hidden**, a new
