@@ -60,6 +60,8 @@ take calls, and keep a messages-style history in the island.
 - **History** like a messages list: one row per sender with their photo, the
   latest message, the time and an unread dot. The arrow on a row shows that
   sender's older messages. **Every message stays clickable**, however old.
+  The **x** at the end of a message deletes just that one (the broom clears
+  them all).
 - **Sounds:** your own notification sound instead of Windows', a sound and
   volume per app, and **mute an app** for 15 minutes, 1 hour or until you
   unmute. Muted apps still go into the history.

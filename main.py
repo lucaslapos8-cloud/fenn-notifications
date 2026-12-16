@@ -555,6 +555,7 @@ def tile_view():
 ROW_H = 46          # one conversation row, in points (photo is 40)
 LINE_H = 24         # one older message under an expanded row
 CHEVRON_W = 46      # right part of a row that expands it instead of opening
+X_W = 22            # the far right of a message line: its x deletes that message
 expanded = set()    # conversation keys whose older messages are shown
 row_width = 400     # canvas width of the rows, for hit-testing the chevron
 page_width = 536    # updated from Fenn's layout message
@@ -602,16 +603,17 @@ def older_line(n, last_one):
     when = list_time(n["at"])
     w = row_width
     shapes = [
-        fenn.label(2, 11, fit(text, w - len(when) * 6.5 - 16, 12.5), size=12.5,
+        fenn.label(2, 11, fit(text, w - X_W - len(when) * 6.5 - 16, 12.5), size=12.5,
                    color="text" if n["unread"] else "dim"),
-        fenn.label(w - 2, 11, when, size=11, color="faint", anchor="end"),
+        fenn.label(w - X_W - 2, 11, when, size=11, color="faint", anchor="end"),
+        fenn.glyph(w - 9, 12, "x", size=10, color="faint"),
     ]
     if last_one:
         shapes.append(fenn.line([[2, LINE_H - 0.5], [w, LINE_H - 0.5]], color="faint", width=0.5))
     # 60 + the row gap lines the text up with the name above (dot, photo, gaps).
     return fenn.row([fenn.canvas(LINE_H, [], width=60),
                      fenn.canvas(LINE_H, shapes, width=w, id=f"n:{n['order']}",
-                                 tooltip="Open in " + n["app"])], gap=10)
+                                 tooltip="Open in " + n["app"] + "  \u00b7  x deletes this message")], gap=10)
 
 
 def header_row(latest, group, last, many, open_):
@@ -631,7 +633,7 @@ def header_row(latest, group, last, many, open_):
     w = max(160, page_width - 9 - 40 - 2 * 10 - 14)  # dot, photo, gaps, scrollbar
     row_width = w
     time_w = len(trailing) * 11.5 * 0.55 + 12
-    msg_w = w - 8 - (CHEVRON_W if many else 0)
+    msg_w = w - 8 - X_W - (CHEVRON_W if many else 0)
     pills = call_pills(latest, w) if latest.get("ringing") else []
     if pills:
         msg_w = pills[0][0] - 10
@@ -648,8 +650,10 @@ def header_row(latest, group, last, many, open_):
                                  color="#FFFFFF" if what != "mute" else "text", anchor="center"))
     if many and not pills:
         # How many, and a chevron that opens the older ones (clicks here don't open the chat).
-        shapes.append(fenn.label(w - 22, 30, str(len(group)), size=11.5, color="faint", anchor="end"))
-        shapes.append(fenn.glyph(w - 10, 30, "caret-up" if open_ else "caret-down", size=13, color="dim"))
+        shapes.append(fenn.label(w - X_W - 22, 30, str(len(group)), size=11.5, color="faint", anchor="end"))
+        shapes.append(fenn.glyph(w - X_W - 10, 30, "caret-up" if open_ else "caret-down", size=13, color="dim"))
+    if not pills:
+        shapes.append(fenn.glyph(w - 9, 31, "x", size=11, color="faint"))  # deletes this message
     if not last:
         shapes.append(fenn.line([[2, ROW_H - 0.5], [w, ROW_H - 0.5]], color="faint", width=0.5))
     # A fixed 10x10 canvas, empty when read: a spacer here grows tall in Fenn's
@@ -659,7 +663,8 @@ def header_row(latest, group, last, many, open_):
         dot,
         avatar(latest, 40),
         fenn.canvas(ROW_H, shapes, width=w, id=f"n:{latest['order']}",
-                    tooltip=("Open in " + latest["app"]) + ("  \u00b7  arrow shows older messages" if many else "")),
+                    tooltip=("Open in " + latest["app"]) + ("  \u00b7  arrow shows older messages" if many else "")
+                            + ("" if pills else "  \u00b7  x deletes this message")),
     ], gap=10)
 
 
@@ -1329,6 +1334,17 @@ def on_bubble(msg):
 # Page controls
 
 
+def delete_note(n):
+    """Takes one message out of the history (Windows' feed only hands over new
+    toasts, so it doesn't come back)."""
+    if n.get("ringing"):
+        end_ring(n)
+    if showing is n:
+        bubble.send("hide")
+    notes.remove(n)
+    draw()
+
+
 @app.on("clear")
 def on_clear(e):
     notes.clear()
@@ -1588,7 +1604,11 @@ def on_event(e):
                 return
         convs = conversations()
         header = next(((l, g) for l, g in convs if l is n), None)
-        if n and header and len(header[1]) > 1 and x is not None and x >= row_width - CHEVRON_W:
+        # The x at the far right of the message line (a header's second line).
+        if n and not n.get("ringing") and x is not None and x >= row_width - X_W and (not header or y is None or y >= 17):
+            delete_note(n)
+            return
+        if n and header and len(header[1]) > 1 and x is not None and row_width - X_W - CHEVRON_W <= x < row_width - X_W:
             key = conv_key(n)  # the chevron: show or hide the older messages
             expanded.symmetric_difference_update({key})
             draw()
