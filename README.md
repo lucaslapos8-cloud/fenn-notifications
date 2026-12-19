@@ -156,7 +156,8 @@ ringtone and volume. For a quieter app, use its volume slider.
 
 **Apps:** each chat app that has sent a message and how a click opens it, with
 **Request support** for apps that can't open the exact chat every time.
-**Show all apps** lists the non-chat apps too.
+**Show all apps** lists the non-chat apps too (without **Request support**:
+they have no chat to open).
 
 ## Known limits
 

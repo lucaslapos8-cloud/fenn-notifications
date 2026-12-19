@@ -914,7 +914,7 @@ def support_url(aumid, name, kind):
 # Chat apps whose notifications may have no reply box (matched in the app's
 # id or name). Others count as chat apps once a notification has one.
 KNOWN_CHAT = re.compile(r"whatsapp|telegram|discord|signal|slack|teams|messenger|beeper|viber|\belement\b"
-                        r"|yourphone|phone link|skype", re.I)
+                        r"|yourphone|phone link|skype|instagram", re.I)
 
 
 def learn_app(aumid, info):
@@ -982,6 +982,10 @@ def app_settings():
             what = ("Exact chat through Windows’ notification center while Windows still has the "
                     "notification; after that, " + ("the list the chat is in (e.g. Direct Messages)"
                                                     if aumid.lower() in deeplinks.FALLBACKS else "just the app"))
+        if ask and not is_chat_app(aumid, name):
+            # A launcher, an editor...: no chat to open, so nothing to ask a helper for.
+            icon, color, ask = "info", "faint", False
+            what = "Not a chat app: opens the app, or what the notification is about if the app supports it"
         head = [fenn.icon(icon, color=color), fenn.text(clip(name, 28), bold=True), fenn.spacer()]
         if ask:
             head.append(fenn.button(f"support:{aumid}", label="Request support", icon="github-logo",
