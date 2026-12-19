@@ -4,6 +4,8 @@ Windows notifications pop out of Fenn's island instead of the corner of the
 screen. Click one to open the chat it came from, reply right in the bubble,
 take calls, and keep a messages-style history in the island.
 
+> **New in 1.4.3:** delete a single message from the history with its **x**.
+>
 > **New in 1.4.2:** much lighter while idle: about 40 MB less in Task Manager.
 >
 > **New in 1.4.1:** the bubble no longer blinks under Fenn's pill when the
@@ -273,6 +275,14 @@ Nook contributors). Color emoji are [Twemoji](https://github.com/jdecked/twemoji
 graphics (CC-BY 4.0, © Twitter, Inc. and other contributors), downloaded at runtime.
 
 ## Changelog
+
+**1.4.3**
+- New: **delete a single message.** Every message in the history has a small
+  **x** at the end of its line that deletes just that one; the broom still
+  clears them all.
+- Fixed: with **Show all apps** on, the Apps tab offered **Request support**
+  for apps that aren't chat apps (launchers, editors, ...) and have no chat
+  to open. Only chat apps show it now, and Instagram counts as one.
 
 **1.4.2**
 - Much lighter while idle: the plugin and its bubble window give memory they
