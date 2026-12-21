@@ -39,7 +39,7 @@ cache = os.path.join(app.data_dir, "cache")
 os.makedirs(cache, exist_ok=True)
 
 DEFAULTS = {"popup": True, "seconds": 6, "hide_banners": False,
-            "muted": [], "banner_changed": [], "fullscreen": False,
+            "muted": [], "banner_changed": [], "fullscreen": False, "vm_quiet": True,
             "style": "tinted", "size": 2, "tint": 0,
             "photos": True, "pill_badge": 1, "marker": 1,
             "sound_on": False, "sound": "b:message", "volume": 70, "app_sounds": {},
@@ -473,6 +473,19 @@ def fullscreen_app_running():
     return state.value in (2, 3, 4)  # busy, D3D full screen, presentation mode
 
 
+# Virtual machines' windows (QEMU, so also reims-go's macOS, VMware, VirtualBox,
+# Hyper-V): the system inside shows its own notifications.
+VM_EXE = re.compile(r"^(qemu-system-[\w.-]+|vmware|vmware-vmx|virtualboxvm|vmconnect)\.exe$", re.I)
+
+
+def vm_in_front():
+    """True while a virtual machine's window is the one in front."""
+    try:
+        return any(VM_EXE.match(os.path.basename(p)) for p in wn.foreground_paths())
+    except Exception:
+        return False
+
+
 def reply_input(note):
     return next((i for i in note["info"]["inputs"] if i["type"] == "text"), None)
 
@@ -714,6 +727,11 @@ def option_settings():
         fenn.toggle("color_emoji", settings["color_emoji"],
                     label="Color emoji in the bubble (Twemoji pictures, downloaded once each)"),
         fenn.toggle("fullscreen", settings["fullscreen"], label="Also pop out over full-screen apps and games"),
+        fenn.toggle("vm_quiet", settings.get("vm_quiet", True),
+                    label="Stay quiet while a virtual machine is in front (QEMU, reims-go, VMware, …)"),
+        fenn.text("The system inside shows its own notifications. They still go into the history, already "
+                  "read. Once you switch back to Windows, new ones pop out again.",
+                  size="small", color="faint", wrap=True),
         fenn.toggle("nc_click", settings["nc_click"],
                     label="Open the exact chat through Windows’ notification center"),
         fenn.text("For apps whose notifications don’t say which chat they’re from (Discord, …): a click "
@@ -1105,6 +1123,10 @@ def poll():
             note["quiet"] = True
         if note:
             fresh.append(note)
+    if fresh and settings.get("vm_quiet", True) and vm_in_front():
+        for n in fresh:   # seen inside the VM already: history only, read, no bubble, sound or ring
+            n["unread"] = False
+            n["quiet"] = True
     if fresh:
         for n in fresh:
             notes.insert(0, n)
@@ -1538,6 +1560,13 @@ def on_tab(e):
 @app.on("fullscreen")
 def on_fullscreen(e):
     settings["fullscreen"] = bool(e.get("value"))
+    save_settings()
+    draw()
+
+
+@app.on("vm_quiet")
+def on_vm_quiet(e):
+    settings["vm_quiet"] = bool(e.get("value"))
     save_settings()
     draw()
 

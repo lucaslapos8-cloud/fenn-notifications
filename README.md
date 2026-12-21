@@ -139,6 +139,11 @@ count or Fenn's badge) and how long it shows.
 - **Sender photos** (Beeper: from its local contact list)
 - **Color emoji** in the bubble (Twemoji pictures, downloaded once each)
 - **Also pop out over full-screen apps and games**
+- **Stay quiet while a virtual machine is in front** (on): while a VM's window
+  (QEMU, so also reims-go's macOS, VMware, VirtualBox, Hyper-V) is the one in
+  front, new notifications go into the history already read, with no bubble,
+  sound or ringing: the system inside shows its own. Back on Windows, they pop
+  out again.
 - **Open the exact chat through Windows' notification center** (on)
 - **Open Discord chats through Discord's quick switcher** (off)
 - **Hide Windows banners**: only the island shows notifications. Switching it
