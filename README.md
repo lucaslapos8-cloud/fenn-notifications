@@ -4,6 +4,11 @@ Windows notifications pop out of Fenn's island instead of the corner of the
 screen. Click one to open the chat it came from, reply right in the bubble,
 take calls, and keep a messages-style history in the island.
 
+> **New in 1.5.0:** a redesigned, macOS-style bubble with an **Options** menu ·
+> the reply field opens on hover · older messages of a chat **stack** under it ·
+> **Glass** bends light and is live, so is Tinted (Windows 11) · Solid is true
+> black · quiet while a virtual machine is in front.
+>
 > **New in 1.4.3:** delete a single message from the history with its **x**.
 >
 > **New in 1.4.2:** much lighter while idle: about 40 MB less in Task Manager.
@@ -306,6 +311,28 @@ Nook contributors). Color emoji are [Twemoji](https://github.com/jdecked/twemoji
 graphics (CC-BY 4.0, © Twitter, Inc. and other contributors), downloaded at runtime.
 
 ## Changelog
+
+**1.5.0**
+- New: **a macOS-style bubble.** Layout, menus and corners follow Apple's macOS
+  notifications: the close button sits on the corner, **Options** opens a glass
+  menu with all of the app's own buttons (up to five, it used to be one), and
+  the small arrow opens the whole message with everything listed.
+- New: **reply on hover.** The reply field opens when you point at a message,
+  and a half-written reply keeps the bubble open for a while.
+- New: **stacks.** Older unread messages of the same chat wait under the bubble;
+  click their edge (or **+2 more**) to lay them out, one of them to open it, or
+  its **x** to delete it.
+- New: **Glass bends light**, modelled on Apple's Liquid Glass, and its tint
+  adapts to the background. Buttons and menus are glass too.
+- New: **live blur** on Windows 11 for Glass and Tinted. Glass also shows Fenn's
+  own panel when it is open.
+- New: **Solid is true black** in the dark theme, for OLED screens.
+- New: **quiet while a virtual machine is in front** (Options, on by default).
+- New motion: springs that keep their momentum, and everything in the bubble
+  moves as one piece.
+- **+N more** counts the unread messages of that chat, not of every app; muting
+  from the bubble moved into the **...** menu.
+- Fixed: a longer second message was cut off in an open bubble.
 
 **1.4.3**
 - New: **delete a single message.** Every message in the history has a small
