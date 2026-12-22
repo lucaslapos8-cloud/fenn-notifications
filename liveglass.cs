@@ -169,7 +169,8 @@ sealed class Layer {
     }
 
     public void Dispose() {
-        lock (Gpu.Lock) { closed = true; Gpu.Free(ref Tex); }
+        lock (Gpu.Lock) { closed = true; Gpu.Free(ref Tex); Px = null; }
+        try { pool.FrameArrived -= OnFrame; } catch { }  // or .NET keeps this object for good
         try { session.Dispose(); } catch { }
         try { pool.Dispose(); } catch { }
     }

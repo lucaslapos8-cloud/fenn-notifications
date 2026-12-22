@@ -7,7 +7,7 @@
 # main.py drives it over stdin, one command per line:
 #   theme|dark|#RRGGBB
 #   config|<solid|glass|tinted>|<size 0..4>|<tint 0..3>
-#   show|id|b64 app|b64 title|b64 body|b64 image|more|seconds|b64 when|b64 reply hint|b64 labels (0x1F separated)|b64 app icon badge|muted 0/1|call 0/1|silent call 0/1
+#   show|id|b64 app|b64 title|b64 body|b64 image|more|seconds|b64 when|b64 reply hint|b64 labels (0x1F separated)|b64 app icon badge|muted 0/1|call 0/1|silent call 0/1|b64 older messages (id 0x1F text 0x1F when, separated by 0x1E)
 #   ring|b64 sound file|volume 0..100|loop 0/1   (a call's ringtone; WPF plays MP3, WAV, M4A, WMA...)
 #   ringstop
 #   marker|<none|dot|count>|<unread>
@@ -494,7 +494,8 @@ public class Bubble : Window {
     readonly TextBox reply;
     readonly StackPanel buttons, list;
     readonly System.Windows.Shapes.Path closeGlyph;
-    readonly Pane closePane, menuPane, shelfPane;
+    readonly Pane closePane, menuPane, shelfPane, shelf2Pane;
+    readonly Border stackGround;
     readonly DispatcherTimer tick;
 
 
@@ -652,12 +653,11 @@ public class Bubble : Window {
     void Mute(string mode) {
         Say("mute|" + current + "|" + mode);
         whenText.Text = mode == "off" ? "unmuted" : "muted";
-        moreText.Text = "";
         bool own = choices.Count > 0 && ReferenceEquals(choices[0], muteChoices[0]);
         BuildMute(mode != "off");
         if (own) { choices = new System.Collections.Generic.List<Choice>(muteChoices); BuildList(); }
         listOpen = false;
-        Relayout();
+        Relayout(true);
         collapseAt = DateTime.Now.AddSeconds(1.6);
     }
 
@@ -701,10 +701,13 @@ public class Bubble : Window {
             rim = new System.Windows.Shapes.Path { StrokeThickness = 2, IsHitTestVisible = false };
             body.Children.Add(rim);
             Content = new Grid();
-            body.Children.Add(Content);
+            Root.Children.Add(Content);
         }
 
-        /// 0 the shelf, 1 the menu, 2 the close button.
+        /// Moves or scales the glass without what is written on it.
+        public void Plate(Transform t, Point origin) { shade.RenderTransformOrigin = body.RenderTransformOrigin = origin; shade.RenderTransform = body.RenderTransform = t; }
+
+        /// 0 a shelf, 1 the menu, 2 the close button, 3 an older message.
         public void Look(bool glassy, string style, int which) {
             kind = which;
             on = glassy;
@@ -715,7 +718,8 @@ public class Bubble : Window {
             softHost.Effect = on ? softY : null;
             fill.Visibility = rim.Visibility = on ? Visibility.Collapsed : Visibility.Visible;
             bool d = b.dark, tinted = style != "solid";
-            fill.Background = kind == 0 ? (tinted ? (d ? B(0xD8, 0x14, 0x15, 0x19) : B(0xD8, 0xEC, 0xEC, 0xF0)) : (d ? B(0xFF, 0x0C, 0x0C, 0x0D) : B(0xFF, 0xEA, 0xEA, 0xEE)))
+            fill.Background = kind == 3 ? (tinted ? (d ? B(0xE8, 0x16, 0x17, 0x1C) : B(0xEC, 0xF3, 0xF3, 0xF6)) : (d ? B(0xFF, 0, 0, 0) : B(0xFF, 0xF7, 0xF7, 0xFA)))
+                : kind == 0 ? (tinted ? (d ? B(0xD8, 0x14, 0x15, 0x19) : B(0xD8, 0xEC, 0xEC, 0xF0)) : (d ? B(0xFF, 0x0C, 0x0C, 0x0D) : B(0xFF, 0xEA, 0xEA, 0xEE)))
                 : kind == 1 ? (tinted ? (d ? B(0xF2, 0x22, 0x23, 0x28) : B(0xF4, 0xF6, 0xF6, 0xF9)) : (d ? B(0xFF, 0x1C, 0x1C, 0x1E) : B(0xFF, 0xF6, 0xF6, 0xF8)))
                 : (d ? B(0xFF, 0x3A, 0x3A, 0x3D) : B(0xFF, 0xE2, 0xE2, 0xE6));
             rim.Stroke = d ? B(0x2E, 0xFF, 0xFF, 0xFF) : B(0x20, 0, 0, 0);
@@ -723,7 +727,7 @@ public class Bubble : Window {
             if (on && kind == 1) Tint(d ? new Point4D(0.115, 0.118, 0.13, 0.74) : new Point4D(0.97, 0.97, 0.98, 0.80), TimeSpan.Zero);
             if (on && kind == 2) Tint(d ? new Point4D(0.2, 0.2, 0.22, 0.62) : new Point4D(0.93, 0.93, 0.95, 0.72), TimeSpan.Zero);
             shade.Visibility = kind == 0 ? Visibility.Collapsed : Visibility.Visible;
-            shade.Effect = kind == 0 ? null : new DropShadowEffect { BlurRadius = kind == 1 ? 24 : 7, ShadowDepth = kind == 1 ? 5 : 1, Direction = 270, Opacity = d ? 0.42 : 0.24, Color = Colors.Black };
+            shade.Effect = kind == 0 ? null : new DropShadowEffect { BlurRadius = kind == 2 ? 7 : 22, ShadowDepth = kind == 2 ? 1 : 5, Direction = 270, Opacity = d ? 0.42 : 0.24, Color = Colors.Black };
             if (W > 0) Layout(X, Y, W, H, R);
             Picture();
         }
@@ -836,7 +840,7 @@ public class Bubble : Window {
 
     bool OverFennPill(POINT pt) {
         try {
-            if (!Over(card, pt) && !(menuShown && Over(menuPane.Root, pt)) && !(hovering && Over(closePane.Root, pt))) return false;
+            if (!Over(card, pt) && !(menuShown && Over(menuPane.Root, pt)) && !(stackOpen && Over(stackGround, pt)) && !(hovering && Over(closePane.Root, pt))) return false;
             // Fenn's pill (plus the room it grows into on hover), wherever Fenn put it.
             double sc = FennLayout.Scale(), x = pt.X / sc, y = pt.Y / sc;
             return x >= pill.Left - 30 && x <= pill.Right + 30 && y <= pill.Bottom + 28;
@@ -952,7 +956,7 @@ public class Bubble : Window {
         ShowActivated = false;
         ResizeMode = ResizeMode.NoResize;
         Width = Wide * Scales[4] + Pad * 2 + Ear * 2;  // the notch's ears need room at XL too
-        Height = 430;  // room below for the menus and the expanded bubble; only what shows costs anything
+        Height = 560;  // room below for the menus, the list and the older messages; only what shows costs anything
         Left = SystemParameters.PrimaryScreenWidth / 2 - Width / 2;
         Top = 0;
         TextOptions.SetTextFormattingMode(this, TextFormattingMode.Display);
@@ -1040,23 +1044,26 @@ public class Bubble : Window {
                                    LineStackingStrategy = LineStackingStrategy.BlockLineHeight, MaxHeight = 32 };
         Grid.SetRow(bodyText, 1);
         Grid.SetColumnSpan(bodyText, 2);
-        var time = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(10, 1, 0, 0), VerticalAlignment = VerticalAlignment.Top };
-        moreText = new TextBlock { FontSize = 11, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 7, 0) };
+        var time = new StackPanel { Orientation = Orientation.Horizontal, Height = 15, Margin = new Thickness(10, 1, 0, 0), VerticalAlignment = VerticalAlignment.Top };
+        moreText = new TextBlock { FontSize = 11, FontWeight = FontWeights.SemiBold, Padding = new Thickness(6, 3, 7, 4), Margin = new Thickness(0, -3, 0, -4), Background = Brushes.Transparent, Cursor = Cursors.Hand };
+        moreText.RenderTransform = moreLift;
+        moreText.MouseEnter += (s, e) => Peek(true);
+        moreText.MouseLeave += (s, e) => Peek(false);
+        moreText.MouseLeftButtonUp += (s, e) => { e.Handled = true; ToggleStack(); };
         whenText = new TextBlock { FontSize = 11 };
         time.Children.Add(moreText);
         time.Children.Add(whenText);
-        timeBox = time;
         Grid.SetColumn(time, 1);
         text.Children.Add(titleText);
         text.Children.Add(bodyText);
         text.Children.Add(time);
-        mainArea.MouseLeftButtonUp += (s, e) => { if (menuShown) CloseMenu(); else Open(); };
+        mainArea.MouseLeftButtonUp += (s, e) => { if (menuShown) CloseMenu(); else Open(); };  // the edges below open the stack instead
 
         // ---- on hover: the arrow and "..." at the top right, Options at the bottom right
         chevron = Stroke("M0,0 L4.5,4.5 L0,9", 1.7);
         chevron.RenderTransformOrigin = new Point(0.5, 0.5);
         chevron.RenderTransform = turn;
-        chevronBtn = Corner(chevron, 6, () => { listOpen = !listOpen; CloseMenu(); Relayout(); });
+        chevronBtn = Corner(chevron, 6, () => { listOpen = !listOpen; CloseMenu(); CloseStack(); Relayout(true); });
         var dots = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
         for (int i = 0; i < 3; i++) dots.Children.Add(new Ellipse { Width = 2.8, Height = 2.8, Margin = new Thickness(1, 0, 1, 0) });
         dotsBtn = Corner(dots, 26, () => { if (menuShown) CloseMenu(); else OpenMenu(muteChoices, lastApp + " Notifications", dotsBtn, 2); });
@@ -1117,9 +1124,20 @@ public class Bubble : Window {
         content.Children.Add(list);
 
         // ---- pieces of their own around the card
+        // Behind everything of an open stack: next to nothing to see (1/255), but the mouse is still "inside" between the cards.
+        stackGround = new Border { Background = B(1, 0, 0, 0), Visibility = Visibility.Collapsed };
+        below.Children.Add(stackGround);
+        shelf2Pane = new Pane(this);
         shelfPane = new Pane(this);
-        below.Children.Add(shelfPane.Root);
-        shelfPane.Root.IsHitTestVisible = false;
+        foreach (var p in new[] { shelf2Pane, shelfPane }) {
+            below.Children.Add(p.Root);
+            p.Root.Background = B(1, 0, 0, 0);
+            p.Root.Cursor = Cursors.Hand;
+            p.Root.RenderTransform = shelfDrop;
+            p.Root.MouseEnter += (s, e) => Peek(true);
+            p.Root.MouseLeave += (s, e) => Peek(false);
+            p.Root.MouseLeftButtonUp += (s, e) => { e.Handled = true; ToggleStack(); };
+        }
         menuPane = new Pane(this);
         above.Children.Add(menuPane.Root);
         closePane = new Pane(this);
@@ -1157,13 +1175,15 @@ public class Bubble : Window {
         ApplyTheme();
 
         // The card, the close button and an open menu count as one: leaving means leaving all of them.
-        foreach (var el in new UIElement[] { card, closePane.Root, menuPane.Root }) {
+        foreach (var el in new UIElement[] { card, closePane.Root, menuPane.Root, shelfPane.Root, shelf2Pane.Root, stackGround }) {
             el.MouseEnter += (s, e) => { leave.Stop(); if (!hovering) HoverIn(); };
             el.MouseLeave += (s, e) => { leave.Stop(); leave.Start(); };
         }
         leave.Tick += (s, e) => {
             leave.Stop();
-            if (hovering && !card.IsMouseOver && !closePane.Root.IsMouseOver && !menuPane.Root.IsMouseOver) HoverOut();
+            bool inside = card.IsMouseOver || closePane.Root.IsMouseOver || menuPane.Root.IsMouseOver || shelfPane.Root.IsMouseOver || shelf2Pane.Root.IsMouseOver || stackGround.IsMouseOver;
+            foreach (var p in cards) inside |= p.Root.IsMouseOver;
+            if (hovering && !inside) HoverOut();
         };
         card.MouseRightButtonUp += (s, e) => Dismiss();
         Deactivated += (s, e) => {
@@ -1176,7 +1196,7 @@ public class Bubble : Window {
         int n = 0;
         tick.Tick += (s, e) => {
             if (!IsVisible) return;
-            if (expanded && !collapsing && !hovering && !typing && !menuShown && DateTime.Now >= collapseAt) Collapse();
+            if (expanded && !collapsing && !hovering && !typing && !menuShown && !stackOpen && DateTime.Now >= collapseAt) Collapse();
             if (++n % 10 == 0 && !typing) KeepOnTop(); // Fenn re-asserts its own topmost now and then
         };
         tick.Start();
@@ -1193,7 +1213,6 @@ public class Bubble : Window {
         };
     }
 
-    FrameworkElement timeBox;
     System.Windows.Shapes.Path chevron, optionsArrow;
     readonly RotateTransform turn = new RotateTransform();
     readonly DispatcherTimer leave = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(130) };
@@ -1226,6 +1245,7 @@ public class Bubble : Window {
         hovering = false;
         if (collapseAt < DateTime.Now.AddSeconds(1.5)) collapseAt = DateTime.Now.AddSeconds(1.5);
         CloseMenu();
+        CloseStack();
         if (!expanded || collapsing) return;
         if (pinned || typing || reply.Text.Length > 0) { ShowControls(); return; }
         hoverOpen = listOpen = replyOpen = false;
@@ -1238,14 +1258,162 @@ public class Bubble : Window {
         bool options = more && !listOpen && !replyOpen;
         Show(chevronBtn, more); Show(dotsBtn, on && !pinned && listOpen);
         Show(optionsBtn, options);
-        Fade(timeBox, more ? 0 : 1, 140);
+        Fade(whenText, more ? 0 : 1, 140);
+        Fade(moreText, listOpen ? 0 : 1, 140);
+        moreText.IsHitTestVisible = !listOpen;
+        moreLift.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(more ? -4.5 : 0, TimeSpan.FromSeconds(0.4)) { EasingFunction = new SpringEase(0.28, 1, 0.4, 0) });  // in line with the arrow, clear of Options
         MaskBody(options);
         Show(closePane.Root, on || (hovering && expanded && !collapsing));
-        turn.BeginAnimation(RotateTransform.AngleProperty, new DoubleAnimation(listOpen ? 90 : 0, TimeSpan.FromSeconds(0.6)) { EasingFunction = new SpringEase(0.36, 0.85, 0.6, 0) });
+        turn.BeginAnimation(RotateTransform.AngleProperty, new DoubleAnimation(listOpen ? 90 : 0, TimeSpan.FromSeconds(0.6)) { EasingFunction = new SpringEase(0.36, 1, 0.6, 0) });
         // More messages behind this one: the edge of the next card shows below it.
-        bool shelf = lastMore > 0 && expanded && !collapsing && FullLayout && !listOpen && !replyOpen && !pinned;
-        if (shelf) shelfPane.Root.Visibility = Visibility.Visible;
-        Fade(shelfPane.Root, shelf ? 1 : 0, shelf ? 260 : 120, shelf ? 260 : 0);
+        bool shelf = lastMore > 0 && expanded && !collapsing && FullLayout && !listOpen && !replyOpen && !pinned && !stackOpen;
+        ShowShelf(shelfPane, shelf);
+        ShowShelf(shelf2Pane, shelf && lastMore > 1);
+    }
+
+    void ShowShelf(Pane p, bool on) {
+        if (on) p.Root.Visibility = Visibility.Visible;
+        p.Root.IsHitTestVisible = on;
+        Fade(p.Root, on ? 1 : 0, on ? 240 : 90, on ? 220 : 0);
+    }
+
+    // ---- the stack: older messages of the same chat. Their edges show below the bubble; a click
+    // on those (or on "+2 more") lays them out as cards of their own, like on a Mac. A click on a
+    // message, the newest or an older one, opens it.
+    class Older { public string Id, Text, When; }
+    readonly System.Collections.Generic.List<Older> older = new System.Collections.Generic.List<Older>();
+    readonly System.Collections.Generic.List<Pane> cards = new System.Collections.Generic.List<Pane>();
+    readonly TranslateTransform shelfDrop = new TranslateTransform(), moreLift = new TranslateTransform();
+    bool stackOpen;
+    int stackTurn;
+    double stackBottom;
+
+    void Peek(bool on) {
+        double to = on && !stackOpen ? 3 * Scales[size] : 0;
+        shelfDrop.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(to, TimeSpan.FromSeconds(0.4)) { EasingFunction = new SpringEase(0.28, 1, 0.4, 0) });
+    }
+
+    void ToggleStack() {
+        if (stackOpen) { CloseStack(); ShowControls(); NeedRows(); }
+        else if (older.Count > 0) OpenStack();
+    }
+
+    void OpenStack() {
+        CloseMenu();
+        if (listOpen) { listOpen = false; Relayout(true); }
+        stackOpen = true;
+        int turnNow = ++stackTurn;
+        Peek(false);
+        moreText.Text = "Show less";
+        double s = Scales[size], w = Math.Round(Wide * s), left = LeftFor(w + 2 * EarW) + EarW, y = toH, k = FennLayout.Scale();
+        int left_ = lastMore - older.Count, n = older.Count + (left_ > 0 ? 1 : 0);
+        while (cards.Count < n) {
+            var p = new Pane(this);
+            below.Children.Insert(3, p.Root);   // over the shelves, under the card
+            p.Root.MouseEnter += (o, e) => { leave.Stop(); if (!hovering) HoverIn(); };
+            p.Root.MouseLeave += (o, e) => { leave.Stop(); leave.Start(); };
+            cards.Add(p);
+        }
+        for (int i = 0; i < n; i++) {
+            var p = cards[i];
+            bool rest = i >= older.Count;   // "3 more in Fenn"
+            p.Content.Children.Clear();
+            var el = rest ? RestLine(left_) : CardLine(older[i]);
+            el.LayoutTransform = new ScaleTransform(s, s);
+            p.Content.Children.Add(el);
+            el.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+            double h = Math.Ceiling(el.DesiredSize.Height), pw = rest ? Math.Ceiling(el.DesiredSize.Width) : w;
+            y += 8 * s;
+            double x = left + (w - pw) / 2;
+            p.Look(glassOn, style, 3);
+            if (glassOn && glassTo.W > 0) p.Tint(glassTo, TimeSpan.Zero);
+            p.Layout(Math.Round(x * k) / k, Math.Round(y * k) / k, pw, h, rest ? h / 2 : cornerSize);
+            // Out from behind the bubble: small and high up at first, then to its place. No bounce.
+            double from = toH - h - y;
+            var size_ = new ScaleTransform(0.72, 0.72);
+            var move = new TranslateTransform(0, from);
+            var both = new TransformGroup();
+            both.Children.Add(size_); both.Children.Add(move);
+            p.Root.RenderTransformOrigin = new Point(0.5, 0.5);
+            p.Root.RenderTransform = both;
+            p.Root.Visibility = Visibility.Visible;
+            p.Root.IsHitTestVisible = true;
+            var go = new DoubleAnimation(1, TimeSpan.FromSeconds(0.7)) { EasingFunction = new SpringEase(0.4, 1, 0.7, 0) };
+            size_.BeginAnimation(ScaleTransform.ScaleXProperty, go);
+            size_.BeginAnimation(ScaleTransform.ScaleYProperty, go);
+            move.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(0, TimeSpan.FromSeconds(0.7)) { EasingFunction = new SpringEase(0.4, 1, 0.7, 0) });
+            p.Root.BeginAnimation(OpacityProperty, null);
+            p.Root.Opacity = 0;
+            Fade(p.Root, 1, 170, 20 + 15 * i);
+            p.Content.BeginAnimation(OpacityProperty, null);
+            p.Content.Opacity = 0;   // once the cards are clear of each other
+            Fade(p.Content, 1, 190, 100 + 20 * i);
+            y += h;
+        }
+        for (int i = n; i < cards.Count; i++) cards[i].Root.Visibility = Visibility.Collapsed;
+        stackBottom = y;
+        Canvas.SetLeft(stackGround, left); Canvas.SetTop(stackGround, toH - 20);
+        stackGround.Width = w; stackGround.Height = y - toH + 20;
+        stackGround.Visibility = Visibility.Visible;
+        ShowControls();
+        NeedRows();
+    }
+
+    void CloseStack() {
+        if (!stackOpen) return;
+        stackOpen = false;
+        int turnNow = ++stackTurn;
+        moreText.Text = lastMore > 0 ? "+" + lastMore + " more" : "";
+        stackGround.Visibility = Visibility.Collapsed;
+        foreach (var p in cards) {
+            var card_ = p;
+            p.Root.IsHitTestVisible = false;
+            var both = p.Root.RenderTransform as TransformGroup;
+            if (both != null && !both.IsFrozen) {
+                var back = new SpringEase(0.3, 1, 0.4, 0);
+                foreach (var pr in new[] { ScaleTransform.ScaleXProperty, ScaleTransform.ScaleYProperty })
+                    both.Children[0].BeginAnimation(pr, new DoubleAnimation(0.78, TimeSpan.FromSeconds(0.4)) { EasingFunction = back });
+                both.Children[1].BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(toH - p.H - p.Y, TimeSpan.FromSeconds(0.4)) { EasingFunction = back });
+            }
+            FadeAway(p.Root, 150, () => turnNow == stackTurn && !stackOpen);
+        }
+    }
+
+    /// An older message, laid out like the bubble itself.
+    FrameworkElement CardLine(Older m) {
+        var g = new Grid { Width = Wide, MinHeight = 56, Background = Brushes.Transparent, Cursor = Cursors.Hand };
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(58) });
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var f = new Grid { Width = 34, Height = 34, Margin = new Thickness(13, 0, 0, 0), HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center };
+        f.Children.Add(new Ellipse { Fill = avatar.Fill });
+        if (initial.Text.Length > 0) f.Children.Add(new TextBlock { Text = initial.Text, FontSize = 15, FontWeight = FontWeights.SemiBold, Foreground = Brushes.White, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center });
+        if (appBadge.Visibility == Visibility.Visible) f.Children.Add(new Border { Width = 16, Height = 16, CornerRadius = new CornerRadius(4), Background = appBadge.Background, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(0, 0, -4, -2) });
+        g.Children.Add(f);
+        var text = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 12, 14, 12) };
+        var name = new TextBlock { FontSize = 13, Foreground = Ink(1), TextTrimming = TextTrimming.CharacterEllipsis, LineHeight = 16, LineStackingStrategy = LineStackingStrategy.BlockLineHeight };
+        AddRich(name.Inlines, string.IsNullOrEmpty(lastTitle) ? lastApp : lastTitle, 13, null, FontWeights.Bold);
+        text.Children.Add(name);
+        var body = new TextBlock { FontSize = 13, Foreground = Ink(1), TextTrimming = TextTrimming.CharacterEllipsis, TextWrapping = TextWrapping.Wrap, LineHeight = 16, LineStackingStrategy = LineStackingStrategy.BlockLineHeight, MaxHeight = 32 };
+        AddRich(body.Inlines, m.Text, 13, null, FontWeights.Normal);
+        text.Children.Add(body);
+        Grid.SetColumn(text, 1);
+        Grid.SetColumnSpan(text, 2);
+        g.Children.Add(text);
+        var when = new TextBlock { Text = m.When, FontSize = 11, Foreground = whenText.Foreground, Margin = new Thickness(8, 12, 14, 0), VerticalAlignment = VerticalAlignment.Top };
+        Grid.SetColumn(when, 2);
+        g.Children.Add(when);
+        g.MouseEnter += (s, e) => g.Background = Overlay(0x0E);
+        g.MouseLeave += (s, e) => g.Background = Brushes.Transparent;
+        g.MouseLeftButtonUp += (s, e) => { e.Handled = true; Say("click|" + m.Id); Collapse(); };
+        return g;
+    }
+
+    FrameworkElement RestLine(int n) {
+        var b = new Border { Height = 24, Background = Brushes.Transparent, Cursor = Cursors.Hand, Padding = new Thickness(13, 0, 13, 1),
+            Child = new TextBlock { Text = n + " more in Fenn", FontSize = 12, FontWeight = FontWeights.Medium, Foreground = Ink(0.85), VerticalAlignment = VerticalAlignment.Center } };
+        b.MouseLeftButtonUp += (s, e) => { e.Handled = true; Say("history"); Collapse(); };
+        return b;
     }
 
     static void Show(UIElement el, bool on) {
@@ -1308,15 +1476,18 @@ public class Bubble : Window {
         menuPane.Layout(Math.Round((right - w) * k) / k, Math.Round((p.Y + gap * s) * k) / k, w, h, 12 * s);
         menuShown = true;
         NeedRows();
-        var grow = new ScaleTransform(0.86, 0.86);
-        menuPane.Root.RenderTransformOrigin = new Point(0.85, 0);
-        menuPane.Root.RenderTransform = grow;
+        // The glass opens, the text is simply there: it doesn't move or stretch with it.
+        var grow = new ScaleTransform(0.9, 0.82);
+        menuPane.Plate(grow, new Point(0.85, 0));
         menuPane.Root.Visibility = Visibility.Visible;
         menuPane.Root.IsHitTestVisible = true;
-        var pop = new DoubleAnimation(1, TimeSpan.FromSeconds(0.6)) { EasingFunction = new SpringEase(0.32, 0.78, 0.6, 0) };
+        var pop = new DoubleAnimation(1, TimeSpan.FromSeconds(0.5)) { EasingFunction = new SpringEase(0.3, 1, 0.5, 0) };
         grow.BeginAnimation(ScaleTransform.ScaleXProperty, pop);
         grow.BeginAnimation(ScaleTransform.ScaleYProperty, pop);
-        Fade(menuPane.Root, 1, 120);
+        Fade(menuPane.Root, 1, 110);
+        menuPane.Content.BeginAnimation(OpacityProperty, null);
+        menuPane.Content.Opacity = 0;
+        Fade(menuPane.Content, 1, 150, 50);
     }
 
     void CloseMenu() {
@@ -1363,7 +1534,8 @@ public class Bubble : Window {
     void StartReply() {
         replyOpen = true;
         listOpen = false;
-        Relayout();
+        CloseStack();
+        Relayout(true);
         StartTyping();
     }
 
@@ -1397,7 +1569,7 @@ public class Bubble : Window {
         foreach (Ellipse d in ((StackPanel)dotsBtn.Child).Children) d.Fill = Ink(0.7);
         optionsBtn.Background = ButtonFill(false);
         BuildList();
-        moreText.Foreground = new SolidColorBrush(dark ? Lighten(accent, 0.25) : accent);
+        moreText.Foreground = new SolidColorBrush(dark ? Lighten(BlueColor(false), 0.22) : BlueColor(false));
         cText.Foreground = strong;
         replyHint.Foreground = dim;
         reply.Foreground = strong; reply.CaretBrush = strong;
@@ -1536,6 +1708,12 @@ public class Bubble : Window {
             var hole = outline.Clone();
             hole.Transform = new TranslateTransform(-EarW - 16 * s, -h + 32 * s);
             shelfPane.Hole(hole);
+            if (sw > 100) {   // a third message: one more edge
+                shelf2Pane.Layout(left + EarW + 31 * s, h - 25 * s, sw - 30 * s, 40 * s, cornerSize);
+                hole = outline.Clone();
+                hole.Transform = new TranslateTransform(-EarW - 31 * s, -h + 25 * s);
+                shelf2Pane.Hole(hole);
+            }
         }
     }
 
@@ -1552,6 +1730,7 @@ public class Bubble : Window {
     const int GlassPad = 24;       // pixels of repeated edge around the picture, for the blur
     byte[] glassPhoto, glassNext;  // the newest live picture, until the UI thread takes it
     int glassTurn;
+    Point4D glassTo;
     double glassLight = 0.5, glassTinted = -1;
     WriteableBitmap glassImage;
     readonly object glassLock = new object();
@@ -1572,7 +1751,8 @@ public class Bubble : Window {
         if (glassImage == null || glassImage.PixelWidth != w || glassImage.PixelHeight != h) {
             glassImage = new WriteableBitmap(w, h, 96, 96, PixelFormats.Bgr32, null);
             backdrop.Source = glassImage;
-            foreach (var p in new[] { shelfPane, menuPane, closePane }) p.Picture();
+            foreach (var p in new[] { shelfPane, shelf2Pane, menuPane, closePane }) p.Picture();
+            foreach (var p in cards) p.Picture();
         }
         glassImage.WritePixels(new Int32Rect(0, 0, w, Math.Min(h, rows)), px, w * 4, 0);
         // How bright it is behind the card.
@@ -1590,6 +1770,9 @@ public class Bubble : Window {
 
     void LookPanes() {
         shelfPane.Look(glassOn, style, 0);
+        shelf2Pane.Look(glassOn, style, 0);
+        if (glassOn && glassTo.W > 0) { shelfPane.Tint(glassTo, TimeSpan.Zero); shelf2Pane.Tint(glassTo, TimeSpan.Zero); }
+        foreach (var p in cards) p.Look(glassOn, style, 3);
         menuPane.Look(glassOn, style, 1);
         closePane.Look(glassOn, style, 2);
     }
@@ -1602,7 +1785,10 @@ public class Bubble : Window {
         var to = dark ? new Point4D(0.045, 0.05, 0.07, Math.Min(0.515, 0.27 + 0.29 * glassLight)) : new Point4D(1, 1, 1, 0.66 - 0.24 * glassLight);
         var time = TimeSpan.FromMilliseconds(smooth ? 900 : 0);  // slowly: passing lines of text must not make the bubble pulse
         glass.Colour(to);
+        glassTo = to;
         shelfPane.Tint(to, time);
+        shelf2Pane.Tint(to, time);
+        foreach (var p in cards) p.Tint(to, time);
         glass.BeginAnimation(GlassEffect.TintAmountProperty, new DoubleAnimation(to.W, time));
         glassShadow.BeginAnimation(DropShadowEffect.OpacityProperty, new DoubleAnimation(0.5 - 0.18 * glassLight, time));
     }
@@ -1655,7 +1841,8 @@ public class Bubble : Window {
     /// Only the rows behind something visible are read back from the graphics card.
     void NeedRows() {
         if (!liveGlass) return;
-        double down = Math.Max(toH, card.ActualHeight) + (lastMore > 0 ? 14 : 4);
+        double down = Math.Max(toH, card.ActualHeight) + (lastMore > 0 ? 22 : 4) * Scales[size];
+        if (stackOpen) down = Math.Max(down, stackBottom);
         if (menuShown) down = Math.Max(down, menuPane.Y + menuPane.H);
         LiveBlur.GlassRows((int)Math.Ceiling((down + 30) * FennLayout.Scale()));
     }
@@ -1825,13 +2012,13 @@ public class Bubble : Window {
 
     /// Hover (at XS), the list, the reply field: the card springs to its new size and what is in it
     /// comes and goes with it.
-    void Relayout() {
+    void Relayout(bool calm = false) {
         double before = card.ActualHeight;
         if (FullLayout) content.Visibility = Visibility.Visible;
         var t = Target();
         bool grows = t.Height > before;
-        // Opening has a hint of bounce; closing just settles, so it never cuts into the text.
-        Spring(t.Width, t.Height, grows ? 0.42 : 0.38, grows ? 0.8 : 1);
+        // The pill opening has a hint of bounce. The list, the reply field and everything that closes just settle.
+        Spring(t.Width, t.Height, grows ? 0.42 : 0.38, grows && !calm ? 0.8 : 1);
         ShowRows(true);
         ShowControls();
         NeedRows();
@@ -1857,16 +2044,12 @@ public class Bubble : Window {
         shown = show;
         row.IsHitTestVisible = show;
         if (show) {
-            var move = row.RenderTransform as TranslateTransform;
-            if (move == null || move.IsFrozen) row.RenderTransform = move = new TranslateTransform();
             if (!smooth) {
                 row.BeginAnimation(OpacityProperty, null); row.Opacity = 1;
-                move.BeginAnimation(TranslateTransform.YProperty, null); move.Y = 0;
                 return;
             }
             if (!was && row.Opacity > 0.99) { row.BeginAnimation(OpacityProperty, null); row.Opacity = 0; }
-            Fade(row, 1, 240, was ? 0 : 50);
-            if (!was) move.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(-10, 0, TimeSpan.FromSeconds(0.7)) { EasingFunction = new SpringEase(0.42, 0.85, 0.7, 0) });
+            Fade(row, 1, 240, was ? 0 : 50);  // where it belongs from the start: text that moves with the edge is hard on the eyes
         } else if (was && smooth && FullLayout) {
             row.Visibility = Visibility.Visible;  // still there while the card closes over it
             FadeAway(row, 140, gone);
@@ -1881,8 +2064,14 @@ public class Bubble : Window {
 
     // ------------------------------------------------------------------ show / hide
 
-    public void Pop(string id, string app, string title, string body, string image, int more, double seconds, string when, string hint, string[] labels, string badge, bool muted, bool call, bool silent) {
+    public void Pop(string id, string app, string title, string body, string image, int more, double seconds, string when, string hint, string[] labels, string badge, bool muted, bool call, bool silent, string stack) {
         current = id;
+        CloseStack();
+        older.Clear();
+        foreach (var m in stack.Split((char)0x1E)) {
+            var q = m.Split((char)0x1F);
+            if (q.Length == 3) older.Add(new Older { Id = q[0], Text = q[1], When = q[2] });
+        }
         whenText.Text = when;
         moreText.Text = more > 0 ? "+" + more + " more" : "";
         lastApp = app; lastTitle = title; lastBody = body ?? ""; lastMore = more;
@@ -2063,6 +2252,7 @@ public class Bubble : Window {
         typing = false;
         NoActivate(true);
         CloseMenu();
+        CloseStack();
         leave.Stop();
         hovering = false;
         ShowControls();
@@ -2190,7 +2380,7 @@ public class Bubble : Window {
                     string hint = f.Length > 9 ? D(f[9]) : "";
                     string[] labels = f.Length > 10 && f[10].Length > 0 ? D(f[10]).Split((char)0x1F) : new string[0];
                     Pop(f[1], D(f[2]), D(f[3]), D(f[4]), D(f[5]), more, secs, D(f[8]), hint, labels, f.Length > 11 ? D(f[11]) : "",
-                        f.Length > 12 && f[12] == "1", f.Length > 13 && f[13] == "1", f.Length > 14 && f[14] == "1");
+                        f.Length > 12 && f[12] == "1", f.Length > 13 && f[13] == "1", f.Length > 14 && f[14] == "1", f.Length > 15 ? D(f[15]) : "");
                 }
                 break;
             case "emoji":

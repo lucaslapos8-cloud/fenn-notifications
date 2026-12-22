@@ -53,6 +53,8 @@ take calls, and keep a messages-style history in the island.
   open. **Options** opens a menu with **Reply** and the app's own buttons (e.g.
   *Mark as Read*, or WhatsApp's *Mute chat for 8 hours*). The small arrow opens
   the message with all of them listed, and **...** there mutes the app.
+  Older unread messages of the same chat wait **under the bubble**: click their
+  edge (or *+2 more*) to lay them out, and any of them to open it.
   **Right-click** or **✕** to dismiss.
 - **Replies** go straight to the app, like a reply typed into Windows' own
   notification (WhatsApp included); the app sends them without opening.

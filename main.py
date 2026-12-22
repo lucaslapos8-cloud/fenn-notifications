@@ -511,7 +511,8 @@ def pop(note):
     global showing, badge_until
     showing = note
     badge_until = time.monotonic() + settings["seconds"] + BADGE_HOLD
-    others = sum(1 for x in notes if x["unread"] and x is not note)
+    # Older unread messages of the same chat: the stack under the bubble (the newest four; the rest is in Fenn).
+    older = [x for x in notes if x["unread"] and x is not note and conv_key(x) == conv_key(note)]
     info = note["info"]
     body = clip(info["body"] or info["attribution"], 220)
     inp = reply_input(note)
@@ -520,15 +521,18 @@ def pop(note):
     call = bool(note.get("ringing"))
     if call:
         hint, labels = "", ""
+    stack = chr(0x1E).join(chr(0x1F).join([
+        str(x["order"]), clip(x["info"]["body"] or x["info"]["attribution"], 160), ago(x["at"])]) for x in older[:4])
     bubble.send("|".join([
         "show", str(note["order"]), b64(note["app"]), b64(clip(info["title"], 90)), b64(body),
-        b64(note["image"] or note["icon"] or ""), str(others),
+        b64(note["image"] or note["icon"] or ""), str(len(older)),
         str(settings["ring_seconds"] if call else settings["seconds"]), b64(ago(note["at"])),
         b64(hint), b64(labels) if labels else "",
         b64(note["icon"] if note["image"] and note["icon"] else ""),  # small app icon on the sender's photo
         "1" if is_muted(note["aumid"]) else "0",
         "1" if call else "0",  # a ringing call: Accept, Decline and Mute stay out
         "1" if note.get("silenced") else "0",  # it isn't ringing (app's calls muted, or no ringtone)
+        b64(stack),
     ]))
 
 
@@ -1299,6 +1303,8 @@ def on_bubble(msg):
             open_note(n)
     elif kind == "debug":
         app.log(arg)
+    elif kind == "history":
+        app.open_page()
     elif kind == "qswitch":
         oid, _, result = arg.partition("|")
         n = qs_pending.pop(oid, None)
