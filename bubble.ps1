@@ -1232,7 +1232,7 @@ public class Bubble : Window {
     void TintGlass(bool smooth) {
         if (glass == null || Math.Abs(glassLight - glassTinted) < 0.012) return;
         glassTinted = glassLight;
-        var to = dark ? new Point4D(0.045, 0.05, 0.07, Math.Min(0.535, 0.28 + 0.30 * glassLight)) : new Point4D(1, 1, 1, 0.66 - 0.24 * glassLight);
+        var to = dark ? new Point4D(0.045, 0.05, 0.07, Math.Min(0.515, 0.27 + 0.29 * glassLight)) : new Point4D(1, 1, 1, 0.66 - 0.24 * glassLight);
         var time = TimeSpan.FromMilliseconds(smooth ? 900 : 0);  // slowly: passing lines of text must not make the bubble pulse
         glass.Colour(to);
         glass.BeginAnimation(GlassEffect.TintAmountProperty, new DoubleAnimation(to.W, time));
