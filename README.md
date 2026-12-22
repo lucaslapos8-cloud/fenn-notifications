@@ -69,7 +69,10 @@ take calls, and keep a messages-style history in the island.
   unmute. Muted apps still go into the history.
 - **Unread marker** in Fenn's clock pill (a dot or a count), or Fenn's own badge.
 - **Looks:** Tinted (four strengths), Glass or Solid, in five sizes (XS to XL).
-  On Windows 11 the blur behind Tinted is live: it moves with what is behind it.
+  **Glass** is modelled on Apple's Liquid Glass: the rim bends what is behind it
+  and catches the light, and the tint adapts to how bright it is there. On
+  Windows 11, Glass and Tinted are live: they move with what is behind them.
+  **Solid** is true black in the dark theme, for OLED screens.
   The bubble follows Fenn's notch settings (position, monitor, shape, auto-hide).
 - Stays quiet over full-screen games, videos and presentations (optional).
 - Notifications you dismiss in Windows disappear here too.
@@ -183,10 +186,11 @@ they have no chat to open).
   the steps above.
 - Apps with notifications switched off in Windows Settings don't reach the
   island. Turn them back on (banners can stay off).
-- Glass shows a snapshot from when the bubble opened (video behind it doesn't
-  move in the blur). So does Tinted on Windows 10, and on Windows 11 with
-  transparency effects off, in energy saver, over Remote Desktop or with a
-  contrast theme.
+- On Windows 10 and in energy saver, Glass and Tinted show a snapshot from when
+  the bubble opened (video behind it doesn't move in the blur). So does Tinted
+  with transparency effects off, over Remote Desktop or with a contrast theme.
+- Live Glass follows app windows. The desktop itself (an animated wallpaper) and
+  apps that block screenshots stay as they were when the bubble opened.
 - On mixed-DPI multi-monitor setups the bubble can sit a few pixels off on a
   secondary monitor.
 
@@ -217,6 +221,11 @@ they have no chat to open).
   messages from around the notification's arrival time, the chat list and the
   chat members' names, to find the chat. Nothing is copied or sent; Beeper's
   sign-in data is never read.
+- **The Glass and Tinted looks** need the picture behind the bubble: a photo of
+  that part of the screen when it opens and, for Glass on Windows 11, live
+  pictures of the app windows there while it is out. They stay in memory, only
+  the part behind the bubble is read, and nothing is saved or sent. Solid takes
+  no pictures.
 - **App ringtones** are looked up in the app's install folder (read-only); one
   inside an Electron app's `app.asar` is copied into the cache.
 - **Keyboard and mouse:** only on your click, and only for the
@@ -245,6 +254,11 @@ they have no chat to open).
   is a click-through window right under the bubble, filled by Windows' own
   compositor (`CreateHostBackdropBrush`). The graphics card blurs what is
   behind it; nothing is captured. If it can't start, the snapshot stays.
+- **Glass** (`glass.hlsl`, a pixel shader): a flat sheet with a convex squircle
+  rim, refracted with Snell's law at an index of 1.5, a slightly different one
+  for red and blue (the faint colour fringe), and a highlight where the rim faces
+  the light. `liveglass.cs` feeds it: the app windows behind the bubble through
+  Windows.Graphics.Capture, at most 60 times a second, only while it is out.
 - **Clicks** go to the app's toast activator (found through its package
   manifest or Start menu shortcut), a protocol link, or a packaged-app launch,
   with the notification's arguments and any reply text. The app's main window

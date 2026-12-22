@@ -38,6 +38,7 @@ using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Media.Effects;
 using System.Windows.Media.Imaging;
+using System.Windows.Media.Media3D;
 using System.Windows.Shapes;
 using System.Windows.Threading;
 
@@ -463,7 +464,7 @@ public class Bubble : Window {
     const int GrowMs = 520, ShrinkMs = 380, HoverMs = 260;
 
     readonly Border card, closeBtn, sendBtn, replyBox;
-    readonly Grid inner, content, mainArea, compact, actionsRow, tintLayers;
+    readonly Grid glassHost, inner, content, mainArea, compact, actionsRow, tintLayers;
     readonly Canvas backCanvas, shadeHost;
     readonly System.Windows.Shapes.Path shade, shadeRim;
     readonly Effect cardShadow;
@@ -857,11 +858,13 @@ public class Bubble : Window {
         // Layers inside the card, bottom to top: blurred backdrop, tint, sheen, content.
         inner = new Grid { ClipToBounds = true };
         card.Child = inner;
-        backCanvas = new Canvas();
+        backCanvas = new Canvas { ClipToBounds = true };
         backdrop = new Image { Stretch = Stretch.Fill, Effect = new BlurEffect { Radius = 10, KernelType = KernelType.Gaussian } };
         RenderOptions.SetBitmapScalingMode(backdrop, BitmapScalingMode.HighQuality);
         backCanvas.Children.Add(backdrop);
-        inner.Children.Add(backCanvas);
+        glassHost = new Grid();  // an effect is applied before its own element's clip: the glass needs the clipped picture
+        glassHost.Children.Add(backCanvas);
+        inner.Children.Add(glassHost);
         tintLayers = new Grid();
         tintBase = new Border();
         tintColor = new Border();
@@ -1077,16 +1080,20 @@ public class Bubble : Window {
         sendBtn.Background = new SolidColorBrush(accent);
         foreach (Border b in buttons.Children) StyleButton(b);
 
+        if (!live) card.Effect = glassOn ? glassShadow : cardShadow;
+        glassHost.Effect = glassOn ? glass : null;
+        tintLayers.Visibility = glassOn ? Visibility.Collapsed : Visibility.Visible;
         backCanvas.Visibility = glassy ? Visibility.Visible : Visibility.Collapsed;
-        ((BlurEffect)backdrop.Effect).Radius = style == "tinted" ? 40 : 26;
-        sheen.Visibility = glassy ? Visibility.Visible : Visibility.Collapsed;
+        ((BlurEffect)backdrop.Effect).Radius = style == "tinted" ? 40 : glassOn ? GlassBlur : 26;
+        sheen.Visibility = glassy && !glassOn ? Visibility.Visible : Visibility.Collapsed;
         if (!glassy) {
-            tintBase.Background = dark ? B(0xFF, 0x14, 0x16, 0x1B) : B(0xFF, 0xF7, 0xF7, 0xFA);
+            tintBase.Background = dark ? B(0xFF, 0, 0, 0) : B(0xFF, 0xF7, 0xF7, 0xFA);  // true black: OLED pixels are off
             tintColor.Background = null;
             card.BorderBrush = dark ? B(0x2A, 0xFF, 0xFF, 0xFF) : B(0x22, 0, 0, 0);
             content.Effect = null; compact.Effect = null;
             return;
         }
+        if (glassOn) TintGlass(false);
         // Liquid glass: blurred desktop, a light tint, a top sheen and a bright rim.
         if (style == "tinted") {
             // Smoked glass: almost black, heavily blurred, a touch see-through, like the notch itself.
@@ -1138,36 +1145,134 @@ public class Bubble : Window {
 
     void Reshape() {
         double r = Math.Min(card.ActualHeight / 2, 26);
-        bool notch = FennLayout.Notch;
-        if (notch) {
+        double w = card.ActualWidth, h = card.ActualHeight, line = FennLayout.Notch || glassOn ? 0 : 1;
+        card.BorderThickness = new Thickness(line);
+        rimPath.Visibility = FennLayout.Notch && !glassOn ? Visibility.Visible : Visibility.Collapsed;
+        if (FennLayout.Notch) {
             // Fenn's "Notch" shape hangs from the top edge, flaring into it with
             // ears; the card draws its own outline and rim instead of a border.
-            double w = card.ActualWidth, h = card.ActualHeight;
             card.CornerRadius = new CornerRadius(0);
-            card.BorderThickness = new Thickness(0);
             double rb = Math.Min((h - Ear) / 2 + 4, 26);
             inner.Clip = NotchGeometry(w, h, Ear, rb, true);
             rimPath.Data = NotchGeometry(w, h, Ear, rb, false);
             rimPath.Stroke = card.BorderBrush;
-            rimPath.Visibility = Visibility.Visible;
+            if (glassOn) glass.Shape(w, h, rb, Ear);
         } else {
             card.CornerRadius = new CornerRadius(r);
-            card.BorderThickness = new Thickness(1);
-            rimPath.Visibility = Visibility.Collapsed;
-            double iw = Math.Max(0, card.ActualWidth - 2), ih = Math.Max(0, card.ActualHeight - 2);
-            inner.Clip = RoundRect(iw, ih, r - 1, r - 1);
+            inner.Clip = RoundRect(Math.Max(0, w - 2 * line), Math.Max(0, h - 2 * line), r - line, r - line);
+            if (glassOn) glass.Shape(w, h, r, 0);
         }
         // Keep the blurred snapshot lined up with the real desktop behind the card.
         // The snapshot carries a border of repeated edge pixels (padX/padY) so
         // the heavy blur never pulls in transparency at the edges.
         backdrop.Width = Width + padX * 2;
         backdrop.Height = Height + padY * 2;
-        Canvas.SetLeft(backdrop, -CardLeft() - (FennLayout.Notch ? 0 : 1) - padX);
-        Canvas.SetTop(backdrop, -(FennLayout.Notch ? 0 : 1) - padY);
+        Canvas.SetLeft(backdrop, -CardLeft() - line - padX);
+        Canvas.SetTop(backdrop, -line - padY);
         if (live) ShapeShade();
     }
 
     double padX, padY;
+
+    // ---- Glass: the picture behind the bubble goes through glass.hlsl. It starts with a
+    // photo and, on Windows 11, goes on with live pictures of the windows (liveglass.cs).
+    bool glassOn, liveGlass;
+    GlassEffect glass;
+    readonly DropShadowEffect glassShadow = new DropShadowEffect { BlurRadius = 26, ShadowDepth = 5, Direction = 270, Opacity = 0.4, Color = Colors.Black };
+    const double GlassBlur = 8;
+    const int GlassPad = 14;       // half pixels
+    byte[] glassPhoto, glassNext;  // the newest live picture, until the UI thread takes it
+    int glassTurn;
+    double glassLight = 0.5, glassTinted = -1;
+    WriteableBitmap glassImage;
+    readonly object glassLock = new object();
+
+    /// Whether this bubble gets the refracting glass (its shader may not be compiled yet).
+    void PickGlass() {
+        bool on = style == "glass" && GlassEffect.Usable;
+        if (on && glass == null) { try { glass = new GlassEffect(); } catch { on = false; } }
+        if (on == glassOn) return;
+        glassOn = on;
+        glassTinted = -1;
+        ApplyTheme();
+        Reshape();
+    }
+
+    void GlassPicture(byte[] px, int w, int h) {
+        if (glassImage == null || glassImage.PixelWidth != w || glassImage.PixelHeight != h) {
+            glassImage = new WriteableBitmap(w, h, 96, 96, PixelFormats.Bgr32, null);
+            backdrop.Source = glassImage;
+        }
+        glassImage.WritePixels(new Int32Rect(0, 0, w, h), px, w * 4, 0);
+        // How bright it is behind the card.
+        double s = Width / (w - 2 * GlassPad), sum = 0;
+        int n = 0, x0 = GlassPad + (int)(CardLeft() / s), x1 = Math.Min(w, x0 + (int)(card.ActualWidth / s)), y1 = Math.Min(h, GlassPad + (int)(card.ActualHeight / s));
+        for (int y = GlassPad; y < y1; y += 4)
+            for (int x = x0; x < x1; x += 4) {
+                int i = (y * w + x) * 4;
+                sum += px[i] * 0.0722 + px[i + 1] * 0.7152 + px[i + 2] * 0.2126;
+                n++;
+            }
+        if (n > 0) glassLight = sum / n / 255;
+        TintGlass(liveGlass);
+    }
+
+    /// Like Apple's: more tint where the text would get hard to read, a lighter
+    /// shadow over something bright and even.
+    void TintGlass(bool smooth) {
+        if (glass == null || Math.Abs(glassLight - glassTinted) < 0.04) return;
+        glassTinted = glassLight;
+        var to = dark ? new Point4D(0.045, 0.05, 0.07, 0.30 + 0.32 * glassLight) : new Point4D(1, 1, 1, 0.66 - 0.24 * glassLight);
+        var time = TimeSpan.FromMilliseconds(smooth ? 260 : 0);
+        glass.Colour(to);
+        glass.BeginAnimation(GlassEffect.TintAmountProperty, new DoubleAnimation(to.W, time));
+        glassShadow.BeginAnimation(DropShadowEffect.OpacityProperty, new DoubleAnimation(0.5 - 0.18 * glassLight, time));
+    }
+
+    /// The photo, from full-size pixels to half size with repeated edges around.
+    static byte[] Halve(byte[] src, int w, int h, int pad, out int pw, out int ph) {
+        int hw = Math.Max(1, w / 2), hh = Math.Max(1, h / 2);
+        pw = hw + pad * 2; ph = hh + pad * 2;
+        var d = new byte[pw * ph * 4];
+        for (int y = 0; y < ph; y++) {
+            int sy = Math.Max(0, Math.Min(hh - 1, y - pad)) * 2 * w * 4;
+            for (int x = 0; x < pw; x++) {
+                int a = sy + Math.Max(0, Math.Min(hw - 1, x - pad)) * 8, o = (y * pw + x) * 4;
+                for (int c = 0; c < 3; c++) d[o + c] = (byte)((src[a + c] + src[a + 4 + c] + src[a + w * 4 + c] + src[a + w * 4 + 4 + c]) >> 2);
+            }
+        }
+        return d;
+    }
+
+    void GlassPhoto(System.Drawing.Bitmap full) {
+        int w = full.Width, h = full.Height, pw, ph;
+        var bits = full.LockBits(new System.Drawing.Rectangle(0, 0, w, h), System.Drawing.Imaging.ImageLockMode.ReadOnly, System.Drawing.Imaging.PixelFormat.Format32bppRgb);
+        glassPhoto = new byte[w * h * 4];
+        try { Marshal.Copy(bits.Scan0, glassPhoto, 0, glassPhoto.Length); } finally { full.UnlockBits(bits); }
+        var px = Halve(glassPhoto, w, h, GlassPad, out pw, out ph);
+        padX = GlassPad * Width / (w / 2);
+        padY = GlassPad * Height / (h / 2);
+        glassImage = null;
+        glassTinted = -1;
+        GlassPicture(px, pw, ph);
+    }
+
+    void GlassLive() {
+        double dpi = FennLayout.Scale();
+        int turn = ++glassTurn;
+        liveGlass = LiveBlur.GlassStart((int)Math.Round(Left * dpi), (int)Math.Round(Top * dpi), (int)Math.Round(Width * dpi), (int)Math.Round(Height * dpi),
+            GlassPad, glassPhoto, (px, w, h) => {
+                bool waiting;
+                lock (glassLock) { waiting = glassNext != null; glassNext = px; }
+                if (waiting) return;
+                Dispatcher.BeginInvoke(DispatcherPriority.Render, new Action(() => {
+                    byte[] now;
+                    lock (glassLock) { now = glassNext; glassNext = null; }
+                    if (now != null && liveGlass && turn == glassTurn) GlassPicture(now, w, h);
+                }));
+            });
+        glassPhoto = null;
+    }
 
     // ---- the live blur (Tinted on Windows 11): see liveblur.cs. The photographed
     // blur is still what the bubble opens with; it fades out over the live one
@@ -1180,6 +1285,7 @@ public class Bubble : Window {
 
     void LiveStart() {
         LiveStop();
+        if (glassOn) { if (glassPhoto != null) GlassLive(); return; }
         if (style != "tinted" || !LiveBlur.Usable()) return;
         double dpi = FennLayout.Scale();
         if (!LiveBlur.Show(hwnd, (int)Math.Round(Left * dpi), (int)Math.Round(Top * dpi),
@@ -1195,6 +1301,7 @@ public class Bubble : Window {
     }
 
     void LiveStop() {
+        if (liveGlass) { liveGlass = false; LiveBlur.GlassStop(); }
         if (!live) return;
         live = false;
         CompositionTarget.Rendering -= LiveFrame;
@@ -1269,6 +1376,7 @@ public class Bubble : Window {
             int w = (int)Math.Round(Width * dpi), h = (int)Math.Round(Height * dpi);
             using (var full = new System.Drawing.Bitmap(w, h)) {
                 using (var g = System.Drawing.Graphics.FromImage(full)) g.CopyFromScreen(x, y, 0, 0, new System.Drawing.Size(w, h));
+                if (glassOn) { GlassPhoto(full); return; }
                 // Shrinking the shot a lot is most of the blur; the BlurEffect smooths it out.
                 int k = style == "tinted" ? 28 : 18, pad = 6;
                 int sw = Math.Max(6, w / k), shh = Math.Max(4, h / k);
@@ -1403,6 +1511,7 @@ public class Bubble : Window {
         expanded = true;
         hoverOpen = pinned;
         typing = false;
+        PickGlass();
         Place();
         CaptureBackdrop();
         card.BeginAnimation(WidthProperty, null);
@@ -1604,10 +1713,11 @@ public class Bubble : Window {
                 break;
             case "config":
                 if (f.Length >= 3) {
+                    string was = style;
                     style = f[1] == "glass" || f[1] == "tinted" ? f[1] : "solid";
                     int sz; if (int.TryParse(f[2], out sz)) size = Math.Max(0, Math.Min(4, sz));
                     int tl; if (f.Length >= 4 && int.TryParse(f[3], out tl)) tint = Math.Max(0, Math.Min(3, tl));
-                    if (style != "tinted") LiveStop();
+                    if (style != was) { LiveStop(); if (glassOn) { glassOn = false; backdrop.Source = null; } }
                     ApplyTheme();
                 }
                 break;
@@ -1696,13 +1806,71 @@ public class Bubble : Window {
     }
 }
 
-// Compiles liveblur.cs in the background and calls it. It is a separate file so
-// that a PC where it can't be compiled or run still gets the whole bubble.
+// The glass itself: glass.hlsl, a pixel shader over the picture of what is behind
+// the bubble. Windows' own compiler turns it into code when the bubble starts.
+public class GlassEffect : ShaderEffect {
+    [DllImport("d3dcompiler_47.dll")] static extern int D3DCompile(byte[] src, IntPtr len, [MarshalAs(UnmanagedType.LPStr)] string name, IntPtr defs, IntPtr inc,
+        [MarshalAs(UnmanagedType.LPStr)] string entry, [MarshalAs(UnmanagedType.LPStr)] string target, uint f1, uint f2, out IntPtr code, out IntPtr errors);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate IntPtr BlobFn(IntPtr self);
+    static IntPtr Call(IntPtr o, int i) {
+        return ((BlobFn)Marshal.GetDelegateForFunctionPointer(Marshal.ReadIntPtr(Marshal.ReadIntPtr(o), i * IntPtr.Size), typeof(BlobFn)))(o);
+    }
+    static volatile byte[] code;
+
+    public static void Compile(string file) {
+        var src = File.ReadAllBytes(file);
+        IntPtr blob, err;
+        int hr = D3DCompile(src, new IntPtr(src.Length), null, IntPtr.Zero, IntPtr.Zero, "main", "ps_3_0", 1 << 15, 0, out blob, out err);
+        if (hr < 0) throw new Exception("glass.hlsl: " + (err == IntPtr.Zero ? hr.ToString("X") : Marshal.PtrToStringAnsi(Call(err, 3))));
+        var c = new byte[Call(blob, 4).ToInt64()];
+        Marshal.Copy(Call(blob, 3), c, 0, c.Length);
+        Marshal.Release(blob);
+        if (err != IntPtr.Zero) Marshal.Release(err);
+        code = c;
+    }
+
+    /// Needs a graphics card WPF can use; without one Glass keeps its simple look.
+    public static bool Usable { get { return code != null && RenderCapability.IsPixelShaderVersionSupported(3, 0); } }
+
+    static DependencyProperty Reg(string name, Type t, object def, int register) {
+        return DependencyProperty.Register(name, t, typeof(GlassEffect), new UIPropertyMetadata(def, PixelShaderConstantCallback(register)));
+    }
+    static readonly DependencyProperty BackProperty = RegisterPixelShaderSamplerProperty("Back", typeof(GlassEffect), 0);
+    static readonly DependencyProperty SizeProperty = Reg("Size", typeof(Point), new Point(100, 100), 0);
+    static readonly DependencyProperty ShapeProperty = Reg("Shape", typeof(Point4D), new Point4D(), 1);
+    static readonly DependencyProperty SideProperty = Reg("Side", typeof(Point4D), new Point4D(), 2);
+    static readonly DependencyProperty OpticsProperty = Reg("Optics", typeof(Point4D), new Point4D(1.5, 0.05, 0.9, 1.3), 3);
+    static readonly DependencyProperty TintProperty = Reg("Tint", typeof(Point4D), new Point4D(), 4);
+    public static readonly DependencyProperty TintAmountProperty = Reg("TintAmount", typeof(double), 0.4, 5);
+
+    public GlassEffect() {
+        var ps = new PixelShader();
+        ps.SetStreamSource(new MemoryStream(code));
+        PixelShader = ps;
+        foreach (var p in new[] { BackProperty, SizeProperty, ShapeProperty, SideProperty, OpticsProperty, TintProperty, TintAmountProperty }) UpdateShaderValue(p);
+    }
+
+    public void Colour(Point4D c) { SetValue(TintProperty, c); }
+
+    /// A bigger bubble is a thicker piece of glass: a wider rim that bends more.
+    public void Shape(double w, double h, double r, double ears) {
+        double rim = Math.Max(9, Math.Min(22, h * 0.24));
+        SetValue(SizeProperty, new Point(w, h));
+        SetValue(ShapeProperty, new Point4D(r, rim, rim * 3.6, ears > 0 ? 60 : 0));
+        SetValue(SideProperty, new Point4D(ears, 0, 0, 0));
+    }
+}
+
+// Compiles liveblur.cs and liveglass.cs in the background and calls them. They are
+// separate files so that a PC where they can't be compiled or run still gets the
+// whole bubble.
 public static class LiveBlur {
     static volatile Type type;
     static Action<IntPtr, int, int, int, int> show;
     static Action<IntPtr, double, double, double, double, double, double> shape;
-    static Action hide;
+    static int glassFails;
+    static Action hide, glassStop;
+    static volatile Action<int, int, int, int, int, byte[], int, Action<byte[], int, int>, Action<string>> glassStart;
 
     [StructLayout(LayoutKind.Sequential)] struct POWER { public byte Line, Battery, Percent, Saver; public int Life, Full; }
     [DllImport("kernel32.dll")] static extern bool GetSystemPowerStatus(out POWER p);
@@ -1711,21 +1879,25 @@ public static class LiveBlur {
         using (var k = root.OpenSubKey(key)) return k == null ? null : k.GetValue(name);
     }
 
-    public static void Prepare(string file) {
-        try {
-            int build;
-            int.TryParse(Reg(Microsoft.Win32.Registry.LocalMachine, @"SOFTWARE\Microsoft\Windows NT\CurrentVersion", "CurrentBuild") as string, out build);
-            if (build < 22000 || !File.Exists(file)) return;  // Windows 11's documented way to blur what is behind a window
-        } catch { return; }
+    public static void Prepare(string folder) {
         var t = new Thread(() => {
-            try { Compile(file); } catch (Exception e) { Bubble.Say("debug|live blur: " + e.GetType().Name + " " + e.Message.Replace('\r', ' ').Replace('\n', ' ')); }
+            try { GlassEffect.Compile(System.IO.Path.Combine(folder, "glass.hlsl")); } catch (Exception e) { Note(e); }
+            try {
+                // Windows 11: the documented way to blur what is behind a window, and captures without a yellow frame.
+                int build;
+                int.TryParse(Reg(Microsoft.Win32.Registry.LocalMachine, @"SOFTWARE\Microsoft\Windows NT\CurrentVersion", "CurrentBuild") as string, out build);
+                if (build >= 22000) Compile(System.IO.Path.Combine(folder, "liveblur.cs"), System.IO.Path.Combine(folder, "liveglass.cs"));
+            } catch (Exception e) { Note(e); }
         });
         t.IsBackground = true;
         t.Priority = ThreadPriority.BelowNormal;
         t.Start();
     }
 
-    static void Compile(string file) {
+    static void Note(Exception e) { Note(e.GetType().Name + " " + e.Message); }
+    static void Note(string what) { Bubble.Say("debug|live glass: " + what.Replace('\r', ' ').Replace('\n', ' ')); }
+
+    static void Compile(params string[] files) {
         string fw = RuntimeEnvironment.GetRuntimeDirectory();
         string wm = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "System32", "WinMetadata");
         var p = new System.CodeDom.Compiler.CompilerParameters { GenerateInMemory = true, CompilerOptions = "/optimize+" };
@@ -1735,12 +1907,16 @@ public static class LiveBlur {
         foreach (var r in new[] { "Windows.Foundation.winmd", "Windows.UI.winmd", "Windows.Graphics.winmd", "Windows.System.winmd" })
             p.ReferencedAssemblies.Add(System.IO.Path.Combine(wm, r));
         using (var cs = new Microsoft.CSharp.CSharpCodeProvider()) {
-            var res = cs.CompileAssemblyFromFile(p, file);
+            var res = cs.CompileAssemblyFromFile(p, files);
             if (res.Errors.HasErrors) throw new Exception(res.Errors[0].ToString());
             var ty = res.CompiledAssembly.GetType("FennNotify.LiveBlurWindow", true);
             show = (Action<IntPtr, int, int, int, int>)Delegate.CreateDelegate(typeof(Action<IntPtr, int, int, int, int>), ty, "Show");
             shape = (Action<IntPtr, double, double, double, double, double, double>)Delegate.CreateDelegate(typeof(Action<IntPtr, double, double, double, double, double, double>), ty, "Shape");
             hide = (Action)Delegate.CreateDelegate(typeof(Action), ty, "Hide");
+            var tg = res.CompiledAssembly.GetType("FennNotify.LiveGlass", true);
+            glassStart = (Action<int, int, int, int, int, byte[], int, Action<byte[], int, int>, Action<string>>)Delegate.CreateDelegate(
+                typeof(Action<int, int, int, int, int, byte[], int, Action<byte[], int, int>, Action<string>>), tg, "Start");
+            glassStop = (Action)Delegate.CreateDelegate(typeof(Action), tg, "Stop");
             type = ty;
         }
     }
@@ -1762,7 +1938,7 @@ public static class LiveBlur {
         try { a(); return true; }
         catch (Exception e) {
             type = null;  // don't try again: the bubble works without it
-            Bubble.Say("debug|live blur: " + e.GetType().Name + " " + e.Message.Replace('\r', ' ').Replace('\n', ' '));
+            Note(e);
             return false;
         }
     }
@@ -1770,6 +1946,18 @@ public static class LiveBlur {
     public static bool Show(IntPtr above, int x, int y, int w, int h) { return Try(() => show(above, x, y, w, h)); }
     public static bool Shape(IntPtr above, double x, double y, double w, double h, double r, double o) { return Try(() => shape(above, x, y, w, h, r, o)); }
     public static void Hide() { if (hide != null) Try(() => hide()); }
+
+    // ---- the live picture for Glass (liveglass.cs)
+    public static bool GlassStart(int x, int y, int w, int h, int pad, byte[] photo, Action<byte[], int, int> picture) {
+        if (glassStart == null) return false;
+        try {
+            POWER p;
+            if (GetSystemPowerStatus(out p) && p.Saver == 1) return false;  // energy saver: the photo will do
+            glassStart(x, y, w, h, pad, photo, FennWatch.Pid, picture, m => { if (++glassFails >= 3) glassStart = null; Note(m); });
+            return true;
+        } catch (Exception e) { glassStart = null; Note(e); return false; }
+    }
+    public static void GlassStop() { if (glassStop != null) try { glassStop(); } catch { } }
 }
 
 // Fenn puts its own windows back on top of every other topmost window when
@@ -1788,6 +1976,7 @@ public static class FennWatch {
     static IntPtr hook;
     static System.Diagnostics.Process fenn;
     public static event Action Raised;
+    public static int Pid { get { try { return fenn == null ? 0 : fenn.Id; } catch { return 0; } } }
 
     /// Hooks Fenn's process, again when Fenn restarted. Call on the UI thread:
     /// the events arrive through its message loop. Cheap when nothing changed.
@@ -2043,5 +2232,5 @@ public class Marker : Window {
 }
 }
 '@
-[FennNotify.LiveBlur]::Prepare((Join-Path $here 'liveblur.cs'))
+[FennNotify.LiveBlur]::Prepare($here)
 [FennNotify.Bubble]::Run()

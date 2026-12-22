@@ -1,0 +1,356 @@
+// The live picture behind the Glass bubble (Windows 11). Bending light needs the
+// real pixels behind the bubble, so the app windows under it are captured with
+// Windows.Graphics.Capture while it is out. Only the strip behind the bubble is
+// ever read back, at half size, kept in memory and replaced by the next one.
+// The windows are captured, not the screen: the bubble isn't in its own glass,
+// and it still shows in screenshots.
+//
+// Compiled together with liveblur.cs by bubble.ps1 (C# 5 only).
+
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Runtime.InteropServices.WindowsRuntime;
+using System.Text;
+using System.Threading;
+using WGC = Windows.Graphics.Capture;
+using WDX = Windows.Graphics.DirectX;
+
+namespace FennNotify {
+
+[ComImport, Guid("3628E81B-3CAC-4C60-B7F4-23CE0E0C3356"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IGraphicsCaptureItemInterop {
+    IntPtr CreateForWindow(IntPtr window, [In] ref Guid iid);
+    IntPtr CreateForMonitor(IntPtr monitor, [In] ref Guid iid);
+}
+[ComImport, Guid("A9B3D012-3DF2-4EE3-B8D1-8695F457D3C1"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IDirect3DDxgiInterfaceAccess {
+    IntPtr GetInterface([In] ref Guid iid);
+}
+[StructLayout(LayoutKind.Sequential)] struct TEX2D {
+    public uint Width, Height, MipLevels, ArraySize, Format, SampleCount, SampleQuality, Usage, BindFlags, CPUAccessFlags, MiscFlags;
+}
+[StructLayout(LayoutKind.Sequential)] struct MAPPED { public IntPtr Data; public uint RowPitch, DepthPitch; }
+[StructLayout(LayoutKind.Sequential)] struct BOX { public uint L, T, Front, R, B, Back; }
+
+// The few Direct3D 11 calls needed, through their vtables.
+static class Gpu {
+    [DllImport("d3d11.dll")] static extern int D3D11CreateDevice(IntPtr adapter, int driverType, IntPtr software, uint flags, IntPtr levels, uint nLevels, uint sdk, out IntPtr device, out int level, out IntPtr context);
+    [DllImport("d3d11.dll")] static extern int CreateDirect3D11DeviceFromDXGIDevice(IntPtr dxgiDevice, out IntPtr inspectable);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int CreateTextureFn(IntPtr self, ref TEX2D d, IntPtr init, out IntPtr tex);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int CreateViewFn(IntPtr self, IntPtr res, IntPtr desc, out IntPtr view);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate void CopyFn(IntPtr self, IntPtr dst, uint dstSub, uint x, uint y, uint z, IntPtr src, uint srcSub, ref BOX box);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate void CopyAllFn(IntPtr self, IntPtr dst, uint dstSub, uint x, uint y, uint z, IntPtr src, uint srcSub, IntPtr box);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int MapFn(IntPtr self, IntPtr res, uint sub, uint type, uint flags, out MAPPED m);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate void UnmapFn(IntPtr self, IntPtr res, uint sub);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate void UpdateFn(IntPtr self, IntPtr res, uint sub, IntPtr box, byte[] data, uint row, uint depth);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate void MipsFn(IntPtr self, IntPtr view);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate void DescFn(IntPtr self, out TEX2D d);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int ProtectFn(IntPtr self, int on);
+    static T Fn<T>(IntPtr obj, int i) where T : class {
+        return Marshal.GetDelegateForFunctionPointer(Marshal.ReadIntPtr(Marshal.ReadIntPtr(obj), i * IntPtr.Size), typeof(T)) as T;
+    }
+
+    static IntPtr dev, ctx;
+    static CopyFn copy; static CopyAllFn copyAll; static MapFn map; static UnmapFn unmap; static MipsFn mips; static UpdateFn update;
+    public static WDX.Direct3D11.IDirect3DDevice Device;
+    public static readonly object Lock = new object();  // the device context takes one caller at a time
+
+    public static void Init() {
+        if (Device != null) return;
+        int lvl;
+        Marshal.ThrowExceptionForHR(D3D11CreateDevice(IntPtr.Zero, 1, IntPtr.Zero, 0x20, IntPtr.Zero, 0, 7, out dev, out lvl, out ctx));
+        // The capture uses this device from its own threads too: without this the two
+        // trip over each other and the device is lost.
+        Guid id = new Guid("9B7E4E00-342C-4106-A19F-4F2704F689F0");  // ID3D10Multithread
+        IntPtr multi;
+        Marshal.ThrowExceptionForHR(Marshal.QueryInterface(dev, ref id, out multi));
+        Fn<ProtectFn>(multi, 5)(multi, 1);
+        Marshal.Release(multi);
+        id = new Guid("54ec77fa-1377-44e6-8c32-88fd5f44c84c");
+        IntPtr dxgi, insp;
+        Marshal.ThrowExceptionForHR(Marshal.QueryInterface(dev, ref id, out dxgi));
+        int hr = CreateDirect3D11DeviceFromDXGIDevice(dxgi, out insp);
+        Marshal.Release(dxgi);
+        Marshal.ThrowExceptionForHR(hr);
+        copy = Fn<CopyFn>(ctx, 46); copyAll = Fn<CopyAllFn>(ctx, 46); map = Fn<MapFn>(ctx, 14); unmap = Fn<UnmapFn>(ctx, 15);
+        update = Fn<UpdateFn>(ctx, 48); mips = Fn<MipsFn>(ctx, 54);
+        Device = (WDX.Direct3D11.IDirect3DDevice)Marshal.GetObjectForIUnknown(insp);
+        Marshal.Release(insp);
+    }
+
+    /// The device broke (a driver update, sleep, ...): the next bubble makes a new one.
+    public static void Forget() {
+        lock (Lock) {
+            Device = null;
+            if (ctx != IntPtr.Zero) Marshal.Release(ctx);
+            if (dev != IntPtr.Zero) Marshal.Release(dev);
+            ctx = dev = IntPtr.Zero;
+        }
+    }
+
+    public static IntPtr Texture(int w, int h, uint levels, uint usage, uint bind, uint cpu, uint misc) {
+        var d = new TEX2D { Width = (uint)w, Height = (uint)h, MipLevels = levels, ArraySize = 1, Format = 87, SampleCount = 1, Usage = usage, BindFlags = bind, CPUAccessFlags = cpu, MiscFlags = misc };
+        IntPtr t;
+        Marshal.ThrowExceptionForHR(Fn<CreateTextureFn>(dev, 5)(dev, ref d, IntPtr.Zero, out t));
+        return t;
+    }
+    public static IntPtr View(IntPtr tex) {
+        IntPtr v;
+        Marshal.ThrowExceptionForHR(Fn<CreateViewFn>(dev, 7)(dev, tex, IntPtr.Zero, out v));
+        return v;
+    }
+    public static TEX2D Desc(IntPtr tex) { TEX2D d; Fn<DescFn>(tex, 10)(tex, out d); return d; }
+    public static void Copy(IntPtr dst, int x, int y, IntPtr src, BOX box) { copy(ctx, dst, 0, (uint)x, (uint)y, 0, src, 0, ref box); }
+    public static void CopyAll(IntPtr dst, IntPtr src, uint srcSub) { copyAll(ctx, dst, 0, 0, 0, 0, src, srcSub, IntPtr.Zero); }
+    public static void Fill(IntPtr tex, byte[] px, int row) { update(ctx, tex, 0, IntPtr.Zero, px, (uint)row, 0); }
+    public static void Mips(IntPtr view) { mips(ctx, view); }
+    public static void Map(IntPtr tex, out MAPPED m) { Marshal.ThrowExceptionForHR(map(ctx, tex, 0, 1, 0, out m)); }
+    public static void Unmap(IntPtr tex) { unmap(ctx, tex, 0); }
+    public static void Free(ref IntPtr p) { if (p != IntPtr.Zero) Marshal.Release(p); p = IntPtr.Zero; }
+}
+
+// One app window being captured: its latest frame, kept on the graphics card.
+sealed class Layer {
+    public readonly IntPtr Hwnd;
+    public IntPtr Tex;
+    public int W, H;
+    public readonly System.Diagnostics.Stopwatch Age = System.Diagnostics.Stopwatch.StartNew();
+    readonly WGC.GraphicsCaptureItem item;
+    readonly WGC.Direct3D11CaptureFramePool pool;
+    readonly WGC.GraphicsCaptureSession session;
+    readonly Action changed;
+    Windows.Graphics.SizeInt32 size;
+    bool closed;
+
+    public Layer(IntPtr hwnd, Action onChanged) {
+        Hwnd = hwnd; changed = onChanged;
+        var interop = (IGraphicsCaptureItemInterop)WindowsRuntimeMarshal.GetActivationFactory(typeof(WGC.GraphicsCaptureItem));
+        Guid id = new Guid("79C3F95B-31F7-4EC2-A464-632EF5D30760");
+        IntPtr p = interop.CreateForWindow(hwnd, ref id);
+        item = (WGC.GraphicsCaptureItem)Marshal.GetObjectForIUnknown(p);
+        Marshal.Release(p);
+        size = item.Size;
+        pool = WGC.Direct3D11CaptureFramePool.CreateFreeThreaded(Gpu.Device, WDX.DirectXPixelFormat.B8G8R8A8UIntNormalized, 2, size);
+        session = pool.CreateCaptureSession(item);
+        session.IsBorderRequired = false;  // no yellow frame around the app (Windows 11)
+        try { session.IsCursorCaptureEnabled = false; } catch { }
+        pool.FrameArrived += OnFrame;
+        session.StartCapture();
+    }
+
+    void OnFrame(WGC.Direct3D11CaptureFramePool p, object o) {
+        try {
+            lock (Gpu.Lock) {
+                if (closed) return;
+                using (var frame = p.TryGetNextFrame()) {
+                    if (frame == null) return;
+                    var cs = frame.ContentSize;
+                    var access = (IDirect3DDxgiInterfaceAccess)(object)frame.Surface;
+                    Guid id = new Guid("6f15aaf2-d208-4e89-9ab4-489535d34f9c");
+                    IntPtr tex = access.GetInterface(ref id);
+                    try {
+                        var d = Gpu.Desc(tex);
+                        if (Tex == IntPtr.Zero || d.Width != W || d.Height != H) {
+                            Gpu.Free(ref Tex);
+                            W = (int)d.Width; H = (int)d.Height;
+                            Tex = Gpu.Texture(W, H, 1, 0, 0x8, 0, 0);
+                        }
+                        Gpu.CopyAll(Tex, tex, 0);
+                    } finally { Marshal.Release(tex); }
+                    if (cs.Width != size.Width || cs.Height != size.Height) {
+                        size = cs;
+                        pool.Recreate(Gpu.Device, WDX.DirectXPixelFormat.B8G8R8A8UIntNormalized, 2, size);
+                    }
+                }
+            }
+            changed();
+        } catch { }  // the window closed meanwhile
+    }
+
+    public void Dispose() {
+        lock (Gpu.Lock) { closed = true; Gpu.Free(ref Tex); }
+        try { session.Dispose(); } catch { }
+        try { pool.Dispose(); } catch { }
+    }
+}
+
+public static class LiveGlass {
+    [StructLayout(LayoutKind.Sequential)] struct RECT { public int L, T, R, B; }
+    delegate bool EnumProc(IntPtr h, IntPtr l);
+    [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc p, IntPtr l);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
+    [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr h, int i);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder s, int n);
+    [DllImport("user32.dll")] static extern bool GetWindowDisplayAffinity(IntPtr h, out uint a);
+    [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h, int a, out RECT r, int size);
+    [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h, int a, out int v, int size);
+
+    const int MaxLayers = 3, FrameMs = 15, LookMs = 200;
+
+    static Session current;
+
+    /// Starts sending pictures of what is behind the rectangle (screen pixels), first
+    /// `photo` (BGRA, taken before the bubble showed) and then the live windows over it.
+    /// `picture` gets half-size BGRA pixels with `pad` repeated edge pixels around, on a worker thread.
+    public static void Start(int x, int y, int w, int h, int pad, byte[] photo, int fennPid, Action<byte[], int, int> picture, Action<string> failed) {
+        Stop();
+        var s = new Session { X = x, Y = y, W = w, H = h, Pad = pad, Photo = photo, FennPid = (uint)fennPid, Picture = picture, Failed = failed };
+        current = s;
+        var t = new Thread(s.Run) { IsBackground = true, Name = "live glass" };
+        t.Start();
+    }
+
+    public static void Stop() {
+        var s = current;
+        current = null;
+        if (s != null) { s.Stopped = true; s.Wake.Set(); }
+    }
+
+    sealed class Session {
+        public int X, Y, W, H, Pad;
+        public byte[] Photo;
+        public uint FennPid;
+        public Action<byte[], int, int> Picture;
+        public Action<string> Failed;
+        public volatile bool Stopped;
+        public readonly AutoResetEvent Wake = new AutoResetEvent(false);
+        volatile bool dirty;
+        bool broken;
+        bool late;                                     // a picture is waiting for a window's first frame
+        readonly uint me = (uint)System.Diagnostics.Process.GetCurrentProcess().Id;
+        List<Layer> layers = new List<Layer>();        // the top one first
+        readonly HashSet<IntPtr> refused = new HashSet<IntPtr>();
+        IntPtr basis, stage, stageView, read;
+
+        public void Run() {
+            try {
+                lock (Gpu.Lock) {
+                    Gpu.Init();
+                    basis = Gpu.Texture(W, H, 1, 0, 0x8, 0, 0);
+                    Gpu.Fill(basis, Photo, W * 4);
+                    stage = Gpu.Texture(W, H, 2, 0, 0x8 | 0x20, 0, 0x1);  // the GPU halves it (mipmap)
+                    stageView = Gpu.View(stage);
+                    read = Gpu.Texture(Math.Max(1, W / 2), Math.Max(1, H / 2), 1, 3, 0, 0x20000, 0);
+                }
+                Photo = null;
+                var clock = System.Diagnostics.Stopwatch.StartNew();
+                long looked = -LookMs, drawn = -FrameMs;
+                string where = "";
+                while (!Stopped) {
+                    if (clock.ElapsedMilliseconds - looked >= LookMs) { Look(); looked = clock.ElapsedMilliseconds; }
+                    string now = Places();
+                    if (now != where) { where = now; dirty = true; }  // a window moved
+                    if (dirty || late) {
+                        dirty = late = false;
+                        drawn = clock.ElapsedMilliseconds;
+                        Compose();
+                    }
+                    Wake.WaitOne(30);
+                    int rest = (int)(FrameMs - (clock.ElapsedMilliseconds - drawn));  // at most ~60 pictures a second
+                    if (rest > 0 && !Stopped) Thread.Sleep(rest);
+                }
+            } catch (Exception e) {
+                broken = true;
+                if (!Stopped) Failed(e.GetType().Name + " " + e.Message);
+            } finally {
+                foreach (var l in layers) l.Dispose();
+                lock (Gpu.Lock) { Gpu.Free(ref basis); Gpu.Free(ref stageView); Gpu.Free(ref stage); Gpu.Free(ref read); }
+                if (broken) Gpu.Forget();
+            }
+        }
+
+        static bool Bounds(IntPtr h, out RECT r) { return DwmGetWindowAttribute(h, 9, out r, 16) == 0; }  // the frame you see, which is what is captured
+
+        string Places() {
+            var s = new StringBuilder();
+            foreach (var l in layers) { RECT r; if (Bounds(l.Hwnd, out r)) s.Append(l.Hwnd).Append(' ').Append(r.L).Append(' ').Append(r.T).Append(';'); }
+            return s.ToString();
+        }
+
+        /// Which app windows are behind the bubble, from the top one down to the first that covers it all.
+        void Look() {
+            var want = new List<IntPtr>();
+            EnumWindows((h, l) => {
+                if (!IsWindowVisible(h) || IsIconic(h)) return true;
+                RECT r;
+                if (!Bounds(h, out r) || r.L >= X + W || r.R <= X || r.T >= Y + H || r.B <= Y) return true;
+                int v, ex = GetWindowLong(h, -20);
+                if (DwmGetWindowAttribute(h, 14, out v, 4) == 0 && v != 0) return true;  // cloaked: another desktop, a sleeping Store app
+                if ((ex & 0x20) != 0 || (ex & 0x00080008) == 0x00080008) return true;     // click-through or see-through overlays
+                uint pid, a;
+                GetWindowThreadProcessId(h, out pid);
+                if (pid == me || pid == FennPid) return true;
+                if (GetWindowDisplayAffinity(h, out a) && a != 0) return true;            // asks not to be captured
+                var c = new StringBuilder(64);
+                GetClassName(h, c, 64);
+                string cls = c.ToString();
+                if (cls == "Progman" || cls == "WorkerW") return false;                   // the desktop: the photo has it
+                if (refused.Contains(h)) return true;
+                want.Add(h);
+                return want.Count < MaxLayers && !(r.L <= X && r.T <= Y && r.R >= X + W && r.B >= Y + H);
+            }, IntPtr.Zero);
+
+            bool same = want.Count == layers.Count;
+            for (int i = 0; same && i < want.Count; i++) same = layers[i].Hwnd == want[i];
+            if (same) return;
+            var next = new List<Layer>();
+            foreach (var h in want) {
+                var have = layers.Find(l => l.Hwnd == h);
+                if (have == null) {
+                    try { have = new Layer(h, () => { dirty = true; Wake.Set(); }); }
+                    catch { refused.Add(h); continue; }
+                }
+                next.Add(have);
+            }
+            foreach (var l in layers) if (!next.Contains(l)) l.Dispose();
+            layers = next;
+            dirty = true;
+        }
+
+        void Compose() {
+            int w = Math.Max(1, W / 2), h = Math.Max(1, H / 2), pw = w + Pad * 2, ph = h + Pad * 2;
+            var px = new byte[pw * ph * 4];
+            lock (Gpu.Lock) {
+                // A window's first frame is on the way: no half pictures. One that never sends any is left out.
+                foreach (var l in layers) if (l.Tex == IntPtr.Zero && l.Age.ElapsedMilliseconds < 250) { late = true; return; }
+                Gpu.Copy(stage, 0, 0, basis, new BOX { R = (uint)W, B = (uint)H, Back = 1 });
+                for (int i = layers.Count - 1; i >= 0; i--) {
+                    var l = layers[i];
+                    RECT r;
+                    if (l.Tex == IntPtr.Zero || !Bounds(l.Hwnd, out r)) continue;
+                    int x0 = Math.Max(X, r.L), y0 = Math.Max(Y, r.T), x1 = Math.Min(X + W, r.L + l.W), y1 = Math.Min(Y + H, r.T + l.H);
+                    x1 = Math.Min(x1, r.R); y1 = Math.Min(y1, r.B);
+                    if (x1 <= x0 || y1 <= y0) continue;
+                    Gpu.Copy(stage, x0 - X, y0 - Y, l.Tex, new BOX { L = (uint)(x0 - r.L), T = (uint)(y0 - r.T), R = (uint)(x1 - r.L), B = (uint)(y1 - r.T), Back = 1 });
+                }
+                Gpu.Mips(stageView);
+                Gpu.CopyAll(read, stage, 1);
+                MAPPED m;
+                Gpu.Map(read, out m);
+                for (int y = 0; y < h; y++)
+                    Marshal.Copy(new IntPtr(m.Data.ToInt64() + y * m.RowPitch), px, ((y + Pad) * pw + Pad) * 4, w * 4);
+                Gpu.Unmap(read);
+            }
+            Extend(px, w, h, Pad);
+            if (!Stopped) Picture(px, pw, ph);
+        }
+
+        // Repeats the edge pixels into the border, so a blur never pulls in nothing.
+        static void Extend(byte[] px, int w, int h, int pad) {
+            int pw = w + pad * 2, row = pw * 4;
+            for (int y = pad; y < pad + h; y++)
+                for (int x = 0; x < pad; x++) {
+                    Buffer.BlockCopy(px, (y * pw + pad) * 4, px, (y * pw + x) * 4, 4);
+                    Buffer.BlockCopy(px, (y * pw + pad + w - 1) * 4, px, (y * pw + pad + w + x) * 4, 4);
+                }
+            for (int y = 0; y < pad; y++) {
+                Buffer.BlockCopy(px, pad * row, px, y * row, row);
+                Buffer.BlockCopy(px, (pad + h - 1) * row, px, (pad + h + y) * row, row);
+            }
+        }
+    }
+}
+}

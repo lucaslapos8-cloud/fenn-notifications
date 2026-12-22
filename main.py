@@ -340,7 +340,7 @@ class Bubble:
     @staticmethod
     def _script_mtime():
         try:
-            return max(os.path.getmtime(os.path.join(HERE, f)) for f in ("bubble.ps1", "liveblur.cs"))
+            return max(os.path.getmtime(os.path.join(HERE, f)) for f in ("bubble.ps1", "liveblur.cs", "liveglass.cs", "glass.hlsl"))
         except OSError:
             return 0
 
@@ -1830,7 +1830,7 @@ seed_known_apps()
 seed_click_kinds()
 app.every(30, draw)  # keeps "2m ago" labels fresh
 
-_stamps = {f: os.path.getmtime(os.path.join(HERE, f)) for f in os.listdir(HERE) if f.endswith((".py", ".ps1", ".cs"))}
+_stamps = {f: os.path.getmtime(os.path.join(HERE, f)) for f in os.listdir(HERE) if f.endswith((".py", ".ps1", ".cs", ".hlsl"))}
 
 
 def check_code():
