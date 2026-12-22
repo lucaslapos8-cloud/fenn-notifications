@@ -1310,6 +1310,7 @@ public class Bubble : Window {
     void ToggleStack() {
         if (stackOpen) { CloseStack(); ShowControls(); NeedRows(); }
         else if (older.Count > 0) OpenStack();
+        else if (lastMore > 0) { Say("history"); Collapse(); }  // the shown ones are deleted, the rest is in Fenn
     }
 
     void OpenStack() {
