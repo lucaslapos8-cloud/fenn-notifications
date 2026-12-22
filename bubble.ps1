@@ -1189,12 +1189,11 @@ public class Bubble : Window {
     SoftEffect softX, softY;
     readonly BlurEffect photoBlur = new BlurEffect { Radius = 26, KernelType = KernelType.Gaussian };
     readonly DropShadowEffect glassShadow = new DropShadowEffect { BlurRadius = 26, ShadowDepth = 5, Direction = 270, Opacity = 0.4, Color = Colors.Black };
-    const double GlassBlur = 3.2;  // DIPs (standard deviation)
+    const double GlassBlur = 2.6;  // DIPs (standard deviation)
     const int GlassPad = 24;       // pixels of repeated edge around the picture, for the blur
     byte[] glassPhoto, glassNext;  // the newest live picture, until the UI thread takes it
     int glassTurn;
     double glassLight = 0.5, glassTinted = -1;
-    DateTime glassSeen;
     WriteableBitmap glassImage;
     readonly object glassLock = new object();
 
@@ -1224,20 +1223,17 @@ public class Bubble : Window {
                 sum += px[i] * 0.0722 + px[i + 1] * 0.7152 + px[i + 2] * 0.2126;
                 n++;
             }
-        // Slowly: lines of text passing by must not make the whole bubble pulse.
-        double light = n > 0 ? sum / n / 255 : glassLight, since = (DateTime.UtcNow - glassSeen).TotalSeconds;
-        glassLight = liveGlass ? glassLight + (light - glassLight) * (1 - Math.Exp(-Math.Min(since, 0.1) / 0.25)) : light;
-        glassSeen = DateTime.UtcNow;
+        if (n > 0) glassLight = sum / n / 255;
         TintGlass(liveGlass);
     }
 
     /// Like Apple's: more tint where the text would get hard to read, a lighter
     /// shadow over something bright and even.
     void TintGlass(bool smooth) {
-        if (glass == null || Math.Abs(glassLight - glassTinted) < 0.07) return;
+        if (glass == null || Math.Abs(glassLight - glassTinted) < 0.012) return;
         glassTinted = glassLight;
-        var to = dark ? new Point4D(0.045, 0.05, 0.07, 0.30 + 0.32 * glassLight) : new Point4D(1, 1, 1, 0.66 - 0.24 * glassLight);
-        var time = TimeSpan.FromMilliseconds(smooth ? 450 : 0);
+        var to = dark ? new Point4D(0.045, 0.05, 0.07, Math.Min(0.575, 0.30 + 0.32 * glassLight)) : new Point4D(1, 1, 1, 0.66 - 0.24 * glassLight);
+        var time = TimeSpan.FromMilliseconds(smooth ? 900 : 0);  // slowly: passing lines of text must not make the bubble pulse
         glass.Colour(to);
         glass.BeginAnimation(GlassEffect.TintAmountProperty, new DoubleAnimation(to.W, time));
         glassShadow.BeginAnimation(DropShadowEffect.OpacityProperty, new DoubleAnimation(0.5 - 0.18 * glassLight, time));

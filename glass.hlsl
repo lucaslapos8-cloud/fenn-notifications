@@ -8,6 +8,7 @@ float4 Side    : register(c2);   // x: inset of the glass left and right (the no
 float4 Optics  : register(c3);   // refractive index, its spread over red..blue, highlight strength, saturation
 float4 Tint    : register(c4);   // colour
 float TintAmount : register(c5);
+static const float2 Prism = float2(1.1, 0.25);  // DIPs red and blue are apart from green all over the glass
 static const float RimSoft = 14;  // DIPs, at the very edge
 
 // Distance to the edge (negative inside) of a rounded rectangle.
@@ -49,12 +50,12 @@ float4 main(float2 uv : TEXCOORD) : COLOR {
     // Close to the edge the rim squeezes a wide strip of what is behind it into a few
     // pixels. Reading single points of that strip draws hard lines all around: each pixel
     // averages its part of it instead.
-    float2 to = dir / Size;
+    float2 to = dir / Size, prism = Prism / Size;
     float wide = RimSoft * smoothstep(0, 1, k);
     float3 col = 0;
     for (int i = -4; i <= 4; i++) {
         float3 at = max(far_ + wide * i / 4.0, -max(-d, 0));
-        col += float3(tex2Dlod(Back, float4(uv - to * at.r, 0, 0)).r, tex2Dlod(Back, float4(uv - to * at.g, 0, 0)).g, tex2Dlod(Back, float4(uv - to * at.b, 0, 0)).b)
+        col += float3(tex2Dlod(Back, float4(uv - to * at.r - prism, 0, 0)).r, tex2Dlod(Back, float4(uv - to * at.g, 0, 0)).g, tex2Dlod(Back, float4(uv - to * at.b + prism, 0, 0)).b)
              * (5 - abs(i)) / 25.0;
     }
 
