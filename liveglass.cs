@@ -215,10 +215,12 @@ public static class LiveGlass {
         public readonly AutoResetEvent Wake = new AutoResetEvent(false);
         volatile bool dirty;
         bool broken;
+        long looked;
         bool late;                                     // a picture is waiting for a window's first frame
         readonly uint me = (uint)System.Diagnostics.Process.GetCurrentProcess().Id;
         List<Layer> layers = new List<Layer>();        // the top one first
-        readonly HashSet<IntPtr> refused = new HashSet<IntPtr>();
+        readonly Dictionary<IntPtr, long> refused = new Dictionary<IntPtr, long>();  // left out until this time
+        readonly System.Diagnostics.Stopwatch Clock = System.Diagnostics.Stopwatch.StartNew();
         IntPtr basis, read;
         // A megabyte each: used in turn, so the bubble is long done with one when it comes around.
         static readonly byte[][] ring = new byte[4][];
@@ -229,12 +231,14 @@ public static class LiveGlass {
                 lock (Gpu.Lock) {
                     Gpu.Init();
                     basis = Gpu.Texture(W, H, 1, 0, 0x8, 0, 0);
+                    for (int i = 3; i < Photo.Length; i += 4) Photo[i] = 255;
                     Gpu.Fill(basis, Photo, W * 4);
                     read = Gpu.Texture(W, H, 1, 3, 0, 0x20000, 0);
                 }
                 Photo = null;
-                var clock = System.Diagnostics.Stopwatch.StartNew();
-                long looked = -LookMs, drawn = -FrameMs;
+                var clock = Clock;
+                long drawn = -FrameMs;
+                looked = -LookMs;
                 string where = "";
                 while (!Stopped) {
                     if (clock.ElapsedMilliseconds - looked >= LookMs) { Look(); looked = clock.ElapsedMilliseconds; }
@@ -280,7 +284,8 @@ public static class LiveGlass {
                 if (!Bounds(h, out r) || r.L >= X + W || r.R <= X || r.T >= Y + H || r.B <= Y) return true;
                 int v, ex = GetWindowLong(h, -20);
                 if (DwmGetWindowAttribute(h, 14, out v, 4) == 0 && v != 0) return true;  // cloaked: another desktop, a sleeping Store app
-                if ((ex & 0x20) != 0 || (ex & 0x00080008) == 0x00080008) return true;     // click-through or see-through overlays
+                // Click-through or see-through overlays. NVIDIA's covers the whole screen all the time.
+                if ((ex & 0x20) != 0 || ((ex & 0x00080000) != 0 && (ex & 0x08000088) != 0)) return true;
                 uint pid, a;
                 GetWindowThreadProcessId(h, out pid);
                 if (pid == me || pid == FennPid) return true;
@@ -288,8 +293,13 @@ public static class LiveGlass {
                 var c = new StringBuilder(64);
                 GetClassName(h, c, 64);
                 string cls = c.ToString();
-                if (cls == "Progman" || cls == "WorkerW") return false;                   // the desktop: the photo has it
-                if (refused.Contains(h)) return true;
+                long until;
+                bool no = refused.TryGetValue(h, out until) && Clock.ElapsedMilliseconds < until;
+                if (cls == "Progman" || cls == "WorkerW") {  // the desktop; the photo has it too, if it can't be captured
+                    if (!no) want.Add(h);
+                    return false;
+                }
+                if (no) return true;
                 want.Add(h);
                 return want.Count < MaxLayers && !(r.L <= X && r.T <= Y && r.R >= X + W && r.B >= Y + H);
             }, IntPtr.Zero);
@@ -302,7 +312,7 @@ public static class LiveGlass {
                 var have = layers.Find(l => l.Hwnd == h);
                 if (have == null) {
                     try { have = new Layer(h, () => { dirty = true; Wake.Set(); }); }
-                    catch { refused.Add(h); continue; }
+                    catch { refused[h] = long.MaxValue; continue; }
                 }
                 next.Add(have);
             }
@@ -335,9 +345,42 @@ public static class LiveGlass {
                     Marshal.Copy(new IntPtr(m.Data.ToInt64() + y * m.RowPitch), px, ((y + Pad) * pw + Pad) * 4, w * 4);
                 Gpu.Unmap(read);
             }
+            if (Empty(px, pw)) { late = true; return; }
             Extend(px, w, h, Pad);
             if (!Stopped) Picture(px, pw, ph);
         }
+
+        /// Whether a window turned out to be see-through (nothing drawn in it at all): it would be
+        /// a black hole in the glass. It is left out for a while; what is under it shows instead.
+        bool Empty(byte[] px, int pw) {
+            for (int i = 0; i < layers.Count; i++) {
+                RECT r;
+                if (layers[i].Tex == IntPtr.Zero || !Bounds(layers[i].Hwnd, out r)) continue;
+                // Some see-through windows are handed over as solid black.
+                bool layered = (GetWindowLong(layers[i].Hwnd, -20) & 0x00080000) != 0;
+                int seen = 0;
+                bool drawn = false;
+                for (int y = 2; y < H && !drawn; y += 9)
+                    for (int x = 2; x < W; x += 13) {
+                        if (!Inside(r, x, y)) continue;
+                        bool covered = false;
+                        for (int j = 0; j < i && !covered; j++) { RECT o; covered = Bounds(layers[j].Hwnd, out o) && Inside(o, x, y); }
+                        if (covered) continue;
+                        int k = ((y + Pad) * pw + x + Pad) * 4;
+                        seen++;
+                        if (px[k] != 0 || px[k + 1] != 0 || px[k + 2] != 0 || (px[k + 3] != 0 && !layered)) { drawn = true; break; }
+                    }
+                if (drawn || seen < 20) continue;
+                refused[layers[i].Hwnd] = Clock.ElapsedMilliseconds + 3000;
+                layers[i].Dispose();
+                layers.RemoveAt(i);
+                looked = -LookMs;  // see what else is there now
+                return true;
+            }
+            return false;
+        }
+
+        bool Inside(RECT r, int x, int y) { return X + x >= r.L && X + x < r.R && Y + y >= r.T && Y + y < r.B; }
 
         // Repeats the edge pixels into the border, so a blur never pulls in nothing.
         static void Extend(byte[] px, int w, int h, int pad) {

@@ -190,8 +190,8 @@ they have no chat to open).
 - On Windows 10 and in energy saver, Glass and Tinted show a snapshot from when
   the bubble opened (video behind it doesn't move in the blur). So does Tinted
   with transparency effects off, over Remote Desktop or with a contrast theme.
-- Live Glass follows app windows. The desktop itself (an animated wallpaper) and
-  apps that block screenshots stay as they were when the bubble opened.
+- Live Glass follows app windows and the desktop. Apps that block screenshots
+  (and maybe some animated wallpapers) stay as they were when the bubble opened.
 - On mixed-DPI multi-monitor setups the bubble can sit a few pixels off on a
   secondary monitor.
 
