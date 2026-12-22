@@ -50,9 +50,10 @@ take calls, and keep a messages-style history in the island.
 - **The bubble:** a small bubble grows out of Fenn's pill with the sender's
   photo (the app's icon on it), the name and the message, then shrinks back
   after a few seconds. **Click** it to open the chat. **Hover** to keep it
-  open and see the **reply box**, the app's own button (e.g. *Mark as Read*,
-  or WhatsApp's *Mute chat for 8 hours*) and **Mute for**. **Right-click** or
-  **✕** to dismiss.
+  open. **Options** opens a menu with **Reply** and the app's own buttons (e.g.
+  *Mark as Read*, or WhatsApp's *Mute chat for 8 hours*). The small arrow opens
+  the message with all of them listed, and **...** there mutes the app.
+  **Right-click** or **✕** to dismiss.
 - **Replies** go straight to the app, like a reply typed into Windows' own
   notification (WhatsApp included); the app sends them without opening.
 - **Calls** from any app (WhatsApp, Phone Link, Beeper, ...) show as calls: a
@@ -73,7 +74,7 @@ take calls, and keep a messages-style history in the island.
   and catches the light, and the tint adapts to how bright it is there. On
   Windows 11, Glass and Tinted are live: they move with what is behind them.
   **Solid** is true black in the dark theme, for OLED screens.
-  Its corners are continuous curves like Apple's, not plain circle arcs.
+  Layout, menus and corners follow Apple's macOS notifications.
   The bubble follows Fenn's notch settings (position, monitor, shape, auto-hide).
 - Stays quiet over full-screen games, videos and presentations (optional).
 - Notifications you dismiss in Windows disappear here too.

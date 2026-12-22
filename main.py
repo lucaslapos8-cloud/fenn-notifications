@@ -491,14 +491,14 @@ def reply_input(note):
 
 
 def bubble_buttons(note):
-    """The toast's own buttons shown on hover (the reply box has its own send)."""
-    # One of the app's own (e.g. Mark as Read); the bubble adds "Mute for" itself.
+    """What the bubble's Options menu offers besides Reply and muting."""
+    # The app's own buttons (e.g. Mark as Read).
     own = [a for a in note["info"]["actions"] if a["content"] and not a["input"]]
     # No button of its own (WhatsApp keeps its actions in the right-click
-    # menu, e.g. "Mute chat for 8 hours"): use the first menu item, never "turn off".
+    # menu, e.g. "Mute chat for 8 hours"): use those, never "turn off".
     menu = [a for a in note["info"].get("menu", [])
             if a["content"] and not MENU_SKIP.search(a["content"] + " " + a["arguments"])]
-    return (own or menu)[:1]
+    return (own or menu)[:5]
 
 
 # Menu items that would switch the app's notifications off or open settings
@@ -516,7 +516,7 @@ def pop(note):
     body = clip(info["body"] or info["attribution"], 220)
     inp = reply_input(note)
     hint = (inp["hint"] or "Reply") if inp else ""
-    labels = chr(0x1F).join(clip(a["content"], 24) for a in bubble_buttons(note))
+    labels = chr(0x1F).join(clip(a["content"], 40) for a in bubble_buttons(note))
     call = bool(note.get("ringing"))
     if call:
         hint, labels = "", ""

@@ -199,6 +199,14 @@ public static class LiveGlass {
         t.Start();
     }
 
+    /// How many rows from the top are needed: the rest is left as it is.
+    public static void Rows(int rows) {
+        var s = current;
+        if (s == null || s.Need == rows) return;
+        s.Need = rows;
+        s.Changed();
+    }
+
     public static void Stop() {
         var s = current;
         current = null;
@@ -214,6 +222,8 @@ public static class LiveGlass {
         public volatile bool Stopped;
         public readonly AutoResetEvent Wake = new AutoResetEvent(false);
         volatile bool dirty;
+        public volatile int Need = int.MaxValue;
+        public void Changed() { dirty = true; Wake.Set(); }
         bool broken;
         long looked;
         bool late;                                     // a picture is waiting for a window's first frame
@@ -322,19 +332,19 @@ public static class LiveGlass {
         }
 
         void Compose() {
-            int w = W, h = H, pw = w + Pad * 2, ph = h + Pad * 2;
+            int w = W, h = Math.Max(1, Math.Min(H, Need)), pw = w + Pad * 2, ph = H + Pad * 2;
             turn = (turn + 1) % ring.Length;
             var px = ring[turn];
             if (px == null || px.Length != pw * ph * 4) px = ring[turn] = new byte[pw * ph * 4];
             lock (Gpu.Lock) {
                 // A window's first frame is on the way: no half pictures. One that never sends any is left out.
                 foreach (var l in layers) if (l.Tex == IntPtr.Zero && l.Age.ElapsedMilliseconds < 250) { late = true; return; }
-                Gpu.Copy(read, 0, 0, basis, new BOX { R = (uint)W, B = (uint)H, Back = 1 });
+                Gpu.Copy(read, 0, 0, basis, new BOX { R = (uint)W, B = (uint)h, Back = 1 });
                 for (int i = layers.Count - 1; i >= 0; i--) {
                     var l = layers[i];
                     RECT r;
                     if (l.Tex == IntPtr.Zero || !Bounds(l.Hwnd, out r)) continue;
-                    int x0 = Math.Max(X, r.L), y0 = Math.Max(Y, r.T), x1 = Math.Min(X + W, r.L + l.W), y1 = Math.Min(Y + H, r.T + l.H);
+                    int x0 = Math.Max(X, r.L), y0 = Math.Max(Y, r.T), x1 = Math.Min(X + W, r.L + l.W), y1 = Math.Min(Y + h, r.T + l.H);
                     x1 = Math.Min(x1, r.R); y1 = Math.Min(y1, r.B);
                     if (x1 <= x0 || y1 <= y0) continue;
                     Gpu.Copy(read, x0 - X, y0 - Y, l.Tex, new BOX { L = (uint)(x0 - r.L), T = (uint)(y0 - r.T), R = (uint)(x1 - r.L), B = (uint)(y1 - r.T), Back = 1 });
@@ -345,14 +355,14 @@ public static class LiveGlass {
                     Marshal.Copy(new IntPtr(m.Data.ToInt64() + y * m.RowPitch), px, ((y + Pad) * pw + Pad) * 4, w * 4);
                 Gpu.Unmap(read);
             }
-            if (Empty(px, pw)) { late = true; return; }
+            if (Empty(px, pw, h)) { late = true; return; }
             Extend(px, w, h, Pad);
-            if (!Stopped) Picture(px, pw, ph);
+            if (!Stopped) Picture(px, pw, h + (h == H ? Pad * 2 : Pad));
         }
 
         /// Whether a window turned out to be see-through (nothing drawn in it at all): it would be
         /// a black hole in the glass. It is left out for a while; what is under it shows instead.
-        bool Empty(byte[] px, int pw) {
+        bool Empty(byte[] px, int pw, int rows) {
             for (int i = 0; i < layers.Count; i++) {
                 RECT r;
                 if (layers[i].Tex == IntPtr.Zero || !Bounds(layers[i].Hwnd, out r)) continue;
@@ -360,7 +370,7 @@ public static class LiveGlass {
                 bool layered = (GetWindowLong(layers[i].Hwnd, -20) & 0x00080000) != 0;
                 int seen = 0;
                 bool drawn = false;
-                for (int y = 2; y < H && !drawn; y += 9)
+                for (int y = 2; y < rows && !drawn; y += 9)
                     for (int x = 2; x < W; x += 13) {
                         if (!Inside(r, x, y)) continue;
                         bool covered = false;

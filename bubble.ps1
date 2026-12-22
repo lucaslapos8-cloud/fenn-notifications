@@ -476,24 +476,25 @@ public class SpringEase : EasingFunctionBase {
 
 public class Bubble : Window {
     // Device-independent pixels. The pill matches Fenn's collapsed notch.
-    const double PillW = FennLayout.PillW, PillH = FennLayout.PillH, Wide = 400, CompactW = 340, Pad = 34;
+    const double PillW = FennLayout.PillW, PillH = FennLayout.PillH, Wide = 344, CompactW = 300, Pad = 34;
     // Size 0 is the compact, pill-high bubble; 1..4 scale the full bubble.
-    static readonly double[] Scales = { 0.85, 0.85, 1.0, 1.15, 1.3 };
+    static readonly double[] Scales = { 1.0, 0.85, 1.0, 1.15, 1.3 };
     const int GrowMs = 520, ShrinkMs = 380;
 
-    readonly Border card, closeBtn, sendBtn, replyBox;
-    readonly Grid glassHost, softHost, inner, content, mainArea, compact, actionsRow, tintLayers;
-    readonly Canvas backCanvas, shadeHost;
+    readonly Border card, sendBtn, replyBox, optionsBtn, chevronBtn, dotsBtn;
+    readonly Grid glassHost, softHost, inner, content, face, mainArea, compact, replyRow, tintLayers;
+    readonly Canvas backCanvas, shadeHost, below, above;
     readonly System.Windows.Shapes.Path shade;
     readonly Effect cardShadow;
     readonly Image backdrop;
     readonly Border tintBase, tintColor, sheen;
-    readonly Ellipse avatar, cAvatar, appBadge, cAppBadge;
-    readonly Border appBadgeRing, cAppBadgeRing;
-    readonly TextBlock initial, cInitial, appText, whenText, moreText, titleText, bodyText, cText, replyHint;
+    readonly Ellipse avatar, cAvatar;
+    readonly Border appBadge, cAppBadge;
+    readonly TextBlock initial, cInitial, whenText, moreText, titleText, bodyText, cText, replyHint;
     readonly TextBox reply;
-    readonly StackPanel buttons;
+    readonly StackPanel buttons, list;
     readonly System.Windows.Shapes.Path closeGlyph;
+    readonly Pane closePane, menuPane, shelfPane;
     readonly DispatcherTimer tick;
 
 
@@ -626,7 +627,7 @@ public class Bubble : Window {
     void RenderTexts() {
         string title = string.IsNullOrEmpty(lastTitle) ? lastApp : lastTitle;
         titleText.Inlines.Clear();
-        AddRich(titleText.Inlines, title, titleText.FontSize, null, FontWeights.SemiBold);
+        AddRich(titleText.Inlines, title, titleText.FontSize, null, FontWeights.Bold);
         bodyText.Inlines.Clear();
         AddRich(bodyText.Inlines, lastBody, bodyText.FontSize, null, FontWeights.Normal);
         bodyText.Visibility = string.IsNullOrEmpty(lastBody) ? Visibility.Collapsed : Visibility.Visible;
@@ -636,45 +637,126 @@ public class Bubble : Window {
         if (lastMore > 0) cText.Inlines.Add(new Run("  +" + lastMore) { Foreground = moreText.Foreground, FontWeight = FontWeights.SemiBold });
     }
 
-    WrapPanel muteRow;
-    TextBlock muteLabel;
+    // ---- what can be done with the message: the Options menu, the expanded list and the "..." menu
+    class Choice { public string Text; public Action Run; }
+    System.Collections.Generic.List<Choice> choices = new System.Collections.Generic.List<Choice>(), muteChoices = new System.Collections.Generic.List<Choice>();
 
-    Border Pill(string label, Action click) {
-        var t = new TextBlock { Text = label, FontSize = 12, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center };
-        var b = new Border { CornerRadius = new CornerRadius(15), Height = 30, Padding = new Thickness(13, 0, 13, 0), Margin = new Thickness(6, 0, 0, 0),
-                             BorderThickness = new Thickness(1), Cursor = Cursors.Hand, Child = t };
-        StyleButton(b);
-        b.MouseEnter += (s, e) => b.Background = ButtonFill(true);
-        b.MouseLeave += (s, e) => b.Background = ButtonFill(false);
-        b.MouseLeftButtonUp += (s, e) => { e.Handled = true; click(); };
-        return b;
+    void BuildMute(bool muted) {
+        muteChoices.Clear();
+        if (muted) muteChoices.Add(new Choice { Text = "Unmute", Run = () => Mute("off") });
+        muteChoices.Add(new Choice { Text = "Mute for 15 Minutes", Run = () => Mute("15") });
+        muteChoices.Add(new Choice { Text = "Mute for 1 Hour", Run = () => Mute("60") });
+        muteChoices.Add(new Choice { Text = "Mute Until I Unmute", Run = () => Mute("forever") });
     }
 
-    void BuildMuteMenu(bool muted) {
-        muteRow.Children.Clear();
-        var options = new System.Collections.Generic.List<string[]>();
-        if (muted) options.Add(new[] { "off", "Unmute" });
-        options.Add(new[] { "15", "15 minutes" });
-        options.Add(new[] { "60", "1 hour" });
-        options.Add(new[] { "forever", "Until I unmute" });
-        foreach (var o in options) {
-            string mode = o[0];
-            var pill = Pill(o[1], () => {
-                Say("mute|" + current + "|" + mode);
-                muteLabel.Text = mode == "off" ? "Mute for" : "Muted";
-                BuildMuteMenu(mode != "off");
-                muteOpen = false;
-                Relayout();
-                collapseAt = DateTime.Now.AddSeconds(1.2);
-            });
-            pill.Margin = new Thickness(6, 6, 0, 0);
-            muteRow.Children.Add(pill);
-        }
-    }
-
-    void ToggleMuteMenu() {
-        muteOpen = !muteOpen;
+    void Mute(string mode) {
+        Say("mute|" + current + "|" + mode);
+        whenText.Text = mode == "off" ? "unmuted" : "muted";
+        moreText.Text = "";
+        bool own = choices.Count > 0 && ReferenceEquals(choices[0], muteChoices[0]);
+        BuildMute(mode != "off");
+        if (own) { choices = new System.Collections.Generic.List<Choice>(muteChoices); BuildList(); }
+        listOpen = false;
         Relayout();
+        collapseAt = DateTime.Now.AddSeconds(1.6);
+    }
+
+    /// A separate piece next to the card in the bubble's look: the close button, the menu, the
+    /// shelf of a stack. On Glass it is a small sheet of the same glass.
+    class Pane {
+        const double Edge = 16;    // of the picture around it, for the blur
+        readonly Bubble b;
+        public readonly Grid Root, Content;
+        readonly Grid body, glassHost, softHost;
+        readonly Canvas clip;
+        readonly System.Windows.Shapes.Rectangle picture;
+        readonly Border fill;
+        readonly System.Windows.Shapes.Path rim, shade;
+        readonly ImageBrush brush = new ImageBrush { ViewboxUnits = BrushMappingMode.Absolute, Stretch = Stretch.Fill };
+        GlassEffect glass;
+        SoftEffect softX, softY;
+        Geometry hole;
+        bool on;
+        int kind;
+        public double X, Y, W, H, R;
+
+        public Pane(Bubble owner) {
+            b = owner;
+            Root = new Grid { Visibility = Visibility.Collapsed };
+            shade = new System.Windows.Shapes.Path { Fill = Brushes.Black, IsHitTestVisible = false };  // casts the shadow: an effect on the text would soften it
+            Root.Children.Add(shade);
+            body = new Grid();
+            Root.Children.Add(body);
+            fill = new Border();
+            body.Children.Add(fill);
+            picture = new System.Windows.Shapes.Rectangle { Fill = brush };
+            softHost = new Grid();
+            softHost.Children.Add(picture);
+            clip = new Canvas { ClipToBounds = true };
+            clip.Children.Add(softHost);
+            Canvas.SetLeft(softHost, -Edge); Canvas.SetTop(softHost, -Edge);
+            glassHost = new Grid();
+            glassHost.Children.Add(clip);
+            body.Children.Add(glassHost);
+            rim = new System.Windows.Shapes.Path { StrokeThickness = 2, IsHitTestVisible = false };
+            body.Children.Add(rim);
+            Content = new Grid();
+            body.Children.Add(Content);
+        }
+
+        /// 0 the shelf, 1 the menu, 2 the close button.
+        public void Look(bool glassy, string style, int which) {
+            kind = which;
+            on = glassy;
+            if (on && glass == null) { try { glass = new GlassEffect(); softX = new SoftEffect(); softY = new SoftEffect(); } catch { on = false; } }
+            glassHost.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
+            glassHost.Effect = on ? glass : null;
+            picture.Effect = on ? softX : null;
+            softHost.Effect = on ? softY : null;
+            fill.Visibility = rim.Visibility = on ? Visibility.Collapsed : Visibility.Visible;
+            bool d = b.dark, tinted = style != "solid";
+            fill.Background = kind == 0 ? (tinted ? (d ? B(0xD8, 0x14, 0x15, 0x19) : B(0xD8, 0xEC, 0xEC, 0xF0)) : (d ? B(0xFF, 0x0C, 0x0C, 0x0D) : B(0xFF, 0xEA, 0xEA, 0xEE)))
+                : kind == 1 ? (tinted ? (d ? B(0xF2, 0x22, 0x23, 0x28) : B(0xF4, 0xF6, 0xF6, 0xF9)) : (d ? B(0xFF, 0x1C, 0x1C, 0x1E) : B(0xFF, 0xF6, 0xF6, 0xF8)))
+                : (d ? B(0xFF, 0x3A, 0x3A, 0x3D) : B(0xFF, 0xE2, 0xE2, 0xE6));
+            rim.Stroke = d ? B(0x2E, 0xFF, 0xFF, 0xFF) : B(0x20, 0, 0, 0);
+            // The menu and the close button have more tint than the bubble, so what is written on them is always clear.
+            if (on && kind == 1) Tint(d ? new Point4D(0.115, 0.118, 0.13, 0.74) : new Point4D(0.97, 0.97, 0.98, 0.80), TimeSpan.Zero);
+            if (on && kind == 2) Tint(d ? new Point4D(0.2, 0.2, 0.22, 0.62) : new Point4D(0.93, 0.93, 0.95, 0.72), TimeSpan.Zero);
+            shade.Visibility = kind == 0 ? Visibility.Collapsed : Visibility.Visible;
+            shade.Effect = kind == 0 ? null : new DropShadowEffect { BlurRadius = kind == 1 ? 24 : 7, ShadowDepth = kind == 1 ? 5 : 1, Direction = 270, Opacity = d ? 0.42 : 0.24, Color = Colors.Black };
+            if (W > 0) Layout(X, Y, W, H, R);
+            Picture();
+        }
+
+        public void Tint(Point4D c, TimeSpan time) {
+            if (glass == null) return;
+            glass.Colour(c);
+            glass.BeginAnimation(GlassEffect.TintAmountProperty, new DoubleAnimation(c.W, time));
+        }
+
+        public void Layout(double x, double y, double w, double h, double r) {
+            X = x; Y = y; W = w; H = h; R = r;
+            Canvas.SetLeft(Root, x); Canvas.SetTop(Root, y);
+            Root.Width = w; Root.Height = h;
+            var g = Rounded(w, h, r);
+            rim.Data = shade.Data = g;
+            body.Clip = hole == null ? g : new CombinedGeometry(GeometryCombineMode.Exclude, g, hole);
+            if (!on) return;
+            double rr = Math.Min(r, Math.Min(w, h) / 2);
+            glass.Shape(w, h, rr, Smoothing(rr, Math.Min(w, h) / 2), 0);
+            picture.Width = w + 2 * Edge; picture.Height = h + 2 * Edge;
+            softX.SetValue(SoftEffect.StepProperty, new Point(GlassBlur / 3 / picture.Width, 0));
+            softY.SetValue(SoftEffect.StepProperty, new Point(0, GlassBlur / 3 / picture.Height));
+            double k = FennLayout.Scale();
+            brush.Viewbox = new Rect(GlassPad + (x - Edge) * k, GlassPad + (y - Edge) * k, picture.Width * k, picture.Height * k);
+        }
+
+        public void Hole(Geometry g) {
+            hole = g;
+            body.Clip = new CombinedGeometry(GeometryCombineMode.Exclude, Rounded(W, H, R), g);
+        }
+
+        public void Picture() { if (on) brush.ImageSource = b.PaneImage; }
     }
 
     public Marker marker;
@@ -683,7 +765,7 @@ public class Bubble : Window {
     int tint = 0; // Tinted strength: 0 full (almost black) .. 3 light (more see-through)
     static readonly byte[] TintAlpha = { 0xC4, 0xA6, 0x86, 0x66 };
     int size = 2;
-    bool expanded, hovering, collapsing, hoverOpen, typing, hasExtras;
+    bool expanded, hovering, collapsing, hoverOpen, typing;
     bool pinned;          // a ringing call: its buttons stay out until answered, declined or it stops
     MediaPlayer ringer;   // the call's ringtone
     DateTime collapseAt;
@@ -747,10 +829,14 @@ public class Bubble : Window {
         return CallNextHookEx(mouseHook, code, wParam, lParam);
     }
 
+    static bool Over(FrameworkElement el, POINT pt) {
+        var p = el.PointFromScreen(new Point(pt.X, pt.Y));
+        return p.X >= 0 && p.Y >= 0 && p.X <= el.ActualWidth && p.Y <= el.ActualHeight;
+    }
+
     bool OverFennPill(POINT pt) {
         try {
-            var p = card.PointFromScreen(new Point(pt.X, pt.Y));
-            if (p.X < 0 || p.Y < 0 || p.X > card.ActualWidth || p.Y > card.ActualHeight) return false;
+            if (!Over(card, pt) && !(menuShown && Over(menuPane.Root, pt)) && !(hovering && Over(closePane.Root, pt))) return false;
             // Fenn's pill (plus the room it grows into on hover), wherever Fenn put it.
             double sc = FennLayout.Scale(), x = pt.X / sc, y = pt.Y / sc;
             return x >= pill.Left - 30 && x <= pill.Right + 30 && y <= pill.Bottom + 28;
@@ -785,9 +871,8 @@ public class Bubble : Window {
         if (smooth > 0.001) g.BezierTo(c + v * near, c + v * (p - 2 * b), c + v * p, true, true);
     }
 
-    // The corners grow with the bubble, about a third of its height with a one-line message:
-    // 22, 26, 30 and 34 for S to XL. (XS opens to the size of S.)
-    static double cornerSize = 26;
+    // Apple's 20 at size M, growing with the bubble.
+    static double cornerSize = 20;
 
     static double NotchRadius(double h) { return Math.Max(0, Math.Min((h - Ear) / 2 + 4, cornerSize)); }
     static double NotchSmoothing(double w, double h) {
@@ -808,6 +893,21 @@ public class Bubble : Window {
             Corner(c, new Point(e, h), new Vector(-1, 0), new Vector(0, -1), r, k, false);
             c.LineTo(new Point(e, e), true, true);
             c.ArcTo(new Point(0, 0), new Size(e, e), 0, false, SweepDirection.Counterclockwise, true, true);
+        }
+        g.Freeze();
+        return g;
+    }
+
+    /// A rectangle with Apple's corners, for the menu, the close button, ...
+    static Geometry Rounded(double w, double h, double r) {
+        r = Math.Min(r, Math.Min(w, h) / 2);
+        double k = Smoothing(r, Math.Min(w, h) / 2);
+        var g = new StreamGeometry();
+        using (var c = g.Open()) {
+            Corner(c, new Point(w, 0), new Vector(1, 0), new Vector(0, 1), r, k, true);
+            Corner(c, new Point(w, h), new Vector(0, 1), new Vector(-1, 0), r, k, false);
+            Corner(c, new Point(0, h), new Vector(-1, 0), new Vector(0, -1), r, k, false);
+            Corner(c, new Point(0, 0), new Vector(0, -1), new Vector(1, 0), r, k, false);
         }
         g.Freeze();
         return g;
@@ -852,7 +952,7 @@ public class Bubble : Window {
         ShowActivated = false;
         ResizeMode = ResizeMode.NoResize;
         Width = Wide * Scales[4] + Pad * 2 + Ear * 2;  // the notch's ears need room at XL too
-        Height = 160 * Scales[4] + Pad;
+        Height = 430;  // room below for the menus and the expanded bubble; only what shows costs anything
         Left = SystemParameters.PrimaryScreenWidth / 2 - Width / 2;
         Top = 0;
         TextOptions.SetTextFormattingMode(this, TextFormattingMode.Display);
@@ -876,7 +976,11 @@ public class Bubble : Window {
         shadeHost.Children.Add(shade);
         cardShadow = card.Effect;
         root.Children.Add(shadeHost);
+        below = new Canvas { RenderTransform = slide };
+        above = new Canvas { RenderTransform = slide };
+        root.Children.Add(below);
         root.Children.Add(card);
+        root.Children.Add(above);
         Content = root;
 
         // Layers inside the card, bottom to top: blurred backdrop, tint, sheen, content.
@@ -902,107 +1006,134 @@ public class Bubble : Window {
 
         card.SizeChanged += (s, e) => Reshape();
 
-        // ---- full layout
-        content = new Grid { Width = Wide - 2, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top, Opacity = 0 };
-        content.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        content.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        content.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        // ---- full layout: Apple's, from the notification in its macOS 27 design file
+        content = new Grid { Width = Wide, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top, Opacity = 0 };
+        for (int i = 0; i < 4; i++) content.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         inner.Children.Add(content);
 
-        mainArea = new Grid { Background = Brushes.Transparent, Cursor = Cursors.Hand };
-        mainArea.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        mainArea = new Grid { Background = Brushes.Transparent, Cursor = Cursors.Hand, MinHeight = 56 };
+        mainArea.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(58) });
         mainArea.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         content.Children.Add(mainArea);
 
-        var face = new Grid { Width = 46, Height = 46, Margin = new Thickness(14, 14, 12, 14), VerticalAlignment = VerticalAlignment.Top };
+        face = new Grid { Width = 34, Height = 34, Margin = new Thickness(13, 0, 0, 0), HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center };
         avatar = new Ellipse();
-        initial = new TextBlock { FontSize = 19, FontWeight = FontWeights.SemiBold, Foreground = Brushes.White,
+        initial = new TextBlock { FontSize = 15, FontWeight = FontWeights.SemiBold, Foreground = Brushes.White,
                                   HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
         face.Children.Add(avatar);
         face.Children.Add(initial);
-        // Small app icon on the sender's photo, like iOS.
-        appBadge = new Ellipse { Width = 18, Height = 18 };
-        appBadgeRing = new Border { Width = 22, Height = 22, CornerRadius = new CornerRadius(11), Child = appBadge,
-                                    HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Bottom,
-                                    Margin = new Thickness(0, 0, -4, -4), Visibility = Visibility.Collapsed };
-        face.Children.Add(appBadgeRing);
+        // The app's icon on the sender's photo: a small rounded square.
+        appBadge = new Border { Width = 16, Height = 16, CornerRadius = new CornerRadius(4), HorizontalAlignment = HorizontalAlignment.Right,
+                                VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(0, 0, -4, -2), Visibility = Visibility.Collapsed };
+        face.Children.Add(appBadge);
         mainArea.Children.Add(face);
 
-        var text = new StackPanel { Margin = new Thickness(0, 12, 16, 14) };
+        var text = new Grid { Margin = new Thickness(0, 12, 14, 12), VerticalAlignment = VerticalAlignment.Center };
+        text.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        text.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        text.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        text.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         Grid.SetColumn(text, 1);
         mainArea.Children.Add(text);
-        var head = new DockPanel { LastChildFill = true };
-        closeGlyph = new System.Windows.Shapes.Path {
-            Data = Geometry.Parse("M0,0 L7,7 M7,0 L0,7"), StrokeThickness = 1.4,
-            StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round,
-            HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
-        closeBtn = new Border { Width = 18, Height = 18, CornerRadius = new CornerRadius(9), Margin = new Thickness(8, -2, -4, 0),
-                                Child = closeGlyph, Opacity = 0, Cursor = Cursors.Arrow, ToolTip = "Dismiss", Background = Brushes.Transparent };
-        closeBtn.MouseEnter += (s, e) => closeBtn.Background = Overlay(0x30);
-        closeBtn.MouseLeave += (s, e) => closeBtn.Background = Brushes.Transparent;
-        closeBtn.MouseLeftButtonUp += (s, e) => { e.Handled = true; Dismiss(); };
-        DockPanel.SetDock(closeBtn, Dock.Right);
+        titleText = new TextBlock { FontSize = 13, FontWeight = FontWeights.Bold, TextTrimming = TextTrimming.CharacterEllipsis, LineHeight = 16, LineStackingStrategy = LineStackingStrategy.BlockLineHeight };
+        bodyText = new TextBlock { FontSize = 13, TextTrimming = TextTrimming.CharacterEllipsis, TextWrapping = TextWrapping.Wrap, LineHeight = 16,
+                                   LineStackingStrategy = LineStackingStrategy.BlockLineHeight, MaxHeight = 32 };
+        Grid.SetRow(bodyText, 1);
+        Grid.SetColumnSpan(bodyText, 2);
+        var time = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(10, 1, 0, 0), VerticalAlignment = VerticalAlignment.Top };
+        moreText = new TextBlock { FontSize = 11, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 7, 0) };
         whenText = new TextBlock { FontSize = 11 };
-        DockPanel.SetDock(whenText, Dock.Right);
-        moreText = new TextBlock { FontSize = 11, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 8, 0) };
-        DockPanel.SetDock(moreText, Dock.Right);
-        appText = new TextBlock { FontSize = 11, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis };
-        head.Children.Add(closeBtn);
-        head.Children.Add(whenText);
-        head.Children.Add(moreText);
-        head.Children.Add(appText);
-        titleText = new TextBlock { FontSize = 14.5, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(0, 1, 0, 0) };
-        bodyText = new TextBlock { FontSize = 12.5, TextTrimming = TextTrimming.CharacterEllipsis, TextWrapping = TextWrapping.Wrap, MaxHeight = 36 };
-        text.Children.Add(head);
+        time.Children.Add(moreText);
+        time.Children.Add(whenText);
+        timeBox = time;
+        Grid.SetColumn(time, 1);
         text.Children.Add(titleText);
         text.Children.Add(bodyText);
-        mainArea.MouseLeftButtonUp += (s, e) => Open();
+        text.Children.Add(time);
+        mainArea.MouseLeftButtonUp += (s, e) => { if (menuShown) CloseMenu(); else Open(); };
 
-        // ---- actions row (shown on hover)
-        actionsRow = new Grid { Margin = new Thickness(72, -4, 16, 14), Visibility = Visibility.Collapsed };
-        actionsRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        actionsRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        actionsRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        // A reply box gets the whole line; the buttons then go on a line below it.
-        actionsRow.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        actionsRow.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        Grid.SetRow(actionsRow, 1);
-        content.Children.Add(actionsRow);
+        // ---- on hover: the arrow and "..." at the top right, Options at the bottom right
+        chevron = Stroke("M0,0 L4.5,4.5 L0,9", 1.7);
+        chevron.RenderTransformOrigin = new Point(0.5, 0.5);
+        chevron.RenderTransform = turn;
+        chevronBtn = Corner(chevron, 6, () => { listOpen = !listOpen; CloseMenu(); Relayout(); });
+        var dots = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+        for (int i = 0; i < 3; i++) dots.Children.Add(new Ellipse { Width = 2.8, Height = 2.8, Margin = new Thickness(1, 0, 1, 0) });
+        dotsBtn = Corner(dots, 26, () => { if (menuShown) CloseMenu(); else OpenMenu(muteChoices, lastApp + " Notifications", dotsBtn, 2); });
+        mainArea.Children.Add(chevronBtn);
+        mainArea.Children.Add(dotsBtn);
+        var op = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(13, 0, 11, 1) };
+        op.Children.Add(new TextBlock { Text = "Options", FontSize = 13, FontWeight = FontWeights.Medium, VerticalAlignment = VerticalAlignment.Center });
+        optionsArrow = Stroke("M0,0 L3.5,3.5 L7,0", 1.7);
+        optionsArrow.Margin = new Thickness(6, 2, 0, 0);
+        op.Children.Add(optionsArrow);
+        optionsBtn = new Border { Height = 22, CornerRadius = new CornerRadius(11), Child = op, Cursor = Cursors.Arrow, HorizontalAlignment = HorizontalAlignment.Right,
+                                  VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(0, 0, 9, 9), Opacity = 0, IsHitTestVisible = false, BorderThickness = new Thickness(0) };
+        Grid.SetColumnSpan(optionsBtn, 2);
+        optionsBtn.MouseEnter += (s, e) => optionsBtn.Background = ButtonFill(true);
+        optionsBtn.MouseLeave += (s, e) => optionsBtn.Background = ButtonFill(false);
+        optionsBtn.MouseLeftButtonUp += (s, e) => { e.Handled = true; if (menuShown) CloseMenu(); else OpenMenu(choices, null, optionsBtn, 6); };
+        mainArea.Children.Add(optionsBtn);
 
-        replyBox = new Border { Height = 30, CornerRadius = new CornerRadius(15), BorderThickness = new Thickness(1) };
+        // ---- a call's buttons
+        buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(12, 0, 12, 12), Visibility = Visibility.Collapsed };
+        Grid.SetRow(buttons, 1);
+        content.Children.Add(buttons);
+
+        // ---- the reply field
+        replyRow = new Grid { Margin = new Thickness(12, 0, 12, 12), Visibility = Visibility.Collapsed };
+        replyRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        replyRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        Grid.SetRow(replyRow, 2);
+        content.Children.Add(replyRow);
+        replyBox = new Border { Height = 28, CornerRadius = new CornerRadius(14), BorderThickness = new Thickness(1) };
         var rg = new Grid();
-        replyHint = new TextBlock { Margin = new Thickness(13, 0, 8, 0), VerticalAlignment = VerticalAlignment.Center, FontSize = 12.5, IsHitTestVisible = false };
-        reply = new TextBox { Background = Brushes.Transparent, BorderThickness = new Thickness(0), FontSize = 12.5,
-                              VerticalContentAlignment = VerticalAlignment.Center, Padding = new Thickness(9, 0, 9, 0) };
+        replyHint = new TextBlock { Margin = new Thickness(13, 0, 8, 1), VerticalAlignment = VerticalAlignment.Center, FontSize = 13, IsHitTestVisible = false };
+        reply = new TextBox { Background = Brushes.Transparent, BorderThickness = new Thickness(0), FontSize = 13,
+                              VerticalContentAlignment = VerticalAlignment.Center, Padding = new Thickness(9, 0, 9, 1) };
         reply.TextChanged += (s, e) => replyHint.Visibility = reply.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
         reply.PreviewMouseLeftButtonDown += (s, e) => StartTyping();
         reply.KeyDown += (s, e) => {
             if (e.Key == Key.Enter) { e.Handled = true; SendReply(); }
-            else if (e.Key == Key.Escape) { e.Handled = true; Dismiss(); }
+            else if (e.Key == Key.Escape) { e.Handled = true; reply.Text = ""; StopTyping(); }
         };
         rg.Children.Add(replyHint);
         rg.Children.Add(reply);
         replyBox.Child = rg;
-        actionsRow.Children.Add(replyBox);
-
-        sendBtn = new Border { Width = 30, Height = 30, CornerRadius = new CornerRadius(15), Margin = new Thickness(6, 0, 0, 0), Cursor = Cursors.Hand, ToolTip = "Send",
-            Child = new System.Windows.Shapes.Path { Data = Geometry.Parse("M0,5 L10,5 M5.5,0.5 L10,5 L5.5,9.5"), Stroke = Brushes.White, StrokeThickness = 1.8,
+        replyRow.Children.Add(replyBox);
+        sendBtn = new Border { Width = 28, Height = 28, CornerRadius = new CornerRadius(14), Margin = new Thickness(6, 0, 0, 0), Cursor = Cursors.Hand, ToolTip = "Send",
+            Child = new System.Windows.Shapes.Path { Data = Geometry.Parse("M4.5,10.5 L4.5,0.5 M0,5 L4.5,0.5 L9,5"), Stroke = Brushes.White, StrokeThickness = 1.9,
                 StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round, StrokeLineJoin = PenLineJoin.Round,
                 HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center } };
+        sendBtn.MouseEnter += (s, e) => { if (!glassOn) sendBtn.Opacity = 0.88; else sendBtn.Background = Overlay(0x22); };
+        sendBtn.MouseLeave += (s, e) => { sendBtn.Opacity = 1; if (glassOn) sendBtn.Background = Brushes.Transparent; };
         sendBtn.MouseLeftButtonUp += (s, e) => { e.Handled = true; SendReply(); };
         Grid.SetColumn(sendBtn, 1);
-        actionsRow.Children.Add(sendBtn);
+        replyRow.Children.Add(sendBtn);
 
-        buttons = new StackPanel { Orientation = Orientation.Horizontal };
-        // "Mute for" rolls this row down: 15 min / 1 hour / until unmuted (and Unmute).
-        muteRow = new WrapPanel { Margin = new Thickness(66, -6, 16, 14), Visibility = Visibility.Collapsed };
-        Grid.SetRow(muteRow, 2);
-        content.Children.Add(muteRow);
-        Grid.SetColumn(buttons, 2);
-        actionsRow.Children.Add(buttons);
+        // ---- the expanded bubble's list
+        list = new StackPanel { Visibility = Visibility.Collapsed, Margin = new Thickness(0, 0, 0, 5) };
+        Grid.SetRow(list, 3);
+        content.Children.Add(list);
+
+        // ---- pieces of their own around the card
+        shelfPane = new Pane(this);
+        below.Children.Add(shelfPane.Root);
+        shelfPane.Root.IsHitTestVisible = false;
+        menuPane = new Pane(this);
+        above.Children.Add(menuPane.Root);
+        closePane = new Pane(this);
+        above.Children.Add(closePane.Root);
+        closeGlyph = Stroke("M0,0 L6.4,6.4 M6.4,0 L0,6.4", 1.5);
+        closePane.Content.Children.Add(closeGlyph);
+        closePane.Root.Opacity = 0;
+        closePane.Root.Visibility = Visibility.Visible;
+        closePane.Root.IsHitTestVisible = false;
+        closePane.Root.ToolTip = "Dismiss";
+        closePane.Root.MouseLeftButtonUp += (s, e) => { e.Handled = true; Dismiss(); };
 
         // ---- compact layout (size 0): pill high, one line
-        compact = new Grid { Height = PillH - 2, Width = CompactW - 2, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top,
+        compact = new Grid { Height = PillH, Width = CompactW, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top,
                              Opacity = 0, Visibility = Visibility.Collapsed, Background = Brushes.Transparent, Cursor = Cursors.Hand };
         compact.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         compact.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -1012,11 +1143,9 @@ public class Bubble : Window {
                                    HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
         cFace.Children.Add(cAvatar);
         cFace.Children.Add(cInitial);
-        cAppBadge = new Ellipse { Width = 9, Height = 9 };
-        cAppBadgeRing = new Border { Width = 11, Height = 11, CornerRadius = new CornerRadius(5.5), Child = cAppBadge,
-                                     HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Bottom,
-                                     Margin = new Thickness(0, 0, -2, -2), Visibility = Visibility.Collapsed };
-        cFace.Children.Add(cAppBadgeRing);
+        cAppBadge = new Border { Width = 10, Height = 10, CornerRadius = new CornerRadius(2.5), HorizontalAlignment = HorizontalAlignment.Right,
+                                 VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(0, 0, -2, -1), Visibility = Visibility.Collapsed };
+        cFace.Children.Add(cAppBadge);
         compact.Children.Add(cFace);
         cText = new TextBlock { FontSize = 12.5, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(0, 0, 14, 0) };
         Grid.SetColumn(cText, 1);
@@ -1027,20 +1156,27 @@ public class Bubble : Window {
 
         ApplyTheme();
 
-        card.MouseEnter += (s, e) => HoverIn();
-        card.MouseLeave += (s, e) => HoverOut();
+        // The card, the close button and an open menu count as one: leaving means leaving all of them.
+        foreach (var el in new UIElement[] { card, closePane.Root, menuPane.Root }) {
+            el.MouseEnter += (s, e) => { leave.Stop(); if (!hovering) HoverIn(); };
+            el.MouseLeave += (s, e) => { leave.Stop(); leave.Start(); };
+        }
+        leave.Tick += (s, e) => {
+            leave.Stop();
+            if (hovering && !card.IsMouseOver && !closePane.Root.IsMouseOver && !menuPane.Root.IsMouseOver) HoverOut();
+        };
         card.MouseRightButtonUp += (s, e) => Dismiss();
         Deactivated += (s, e) => {
             typing = false;
             NoActivate(true);
-            if (!pinned && !hovering && hoverOpen && reply.Text.Length == 0 && expanded && !collapsing) { hoverOpen = false; Relayout(); }
+            if (!pinned && !hovering && reply.Text.Length == 0 && expanded && !collapsing) { hoverOpen = replyOpen = false; Relayout(); }
         };
 
         tick = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
         int n = 0;
         tick.Tick += (s, e) => {
             if (!IsVisible) return;
-            if (expanded && !collapsing && !hovering && !typing && DateTime.Now >= collapseAt) Collapse();
+            if (expanded && !collapsing && !hovering && !typing && !menuShown && DateTime.Now >= collapseAt) Collapse();
             if (++n % 10 == 0 && !typing) KeepOnTop(); // Fenn re-asserts its own topmost now and then
         };
         tick.Start();
@@ -1057,18 +1193,159 @@ public class Bubble : Window {
         };
     }
 
+    FrameworkElement timeBox;
+    System.Windows.Shapes.Path chevron, optionsArrow;
+    readonly RotateTransform turn = new RotateTransform();
+    readonly DispatcherTimer leave = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(130) };
+
+    static System.Windows.Shapes.Path Stroke(string data, double width) {
+        return new System.Windows.Shapes.Path { Data = Geometry.Parse(data), StrokeThickness = width, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round,
+            StrokeLineJoin = PenLineJoin.Round, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+    }
+
+    /// A small button in the top right corner, `right` from the edge.
+    Border Corner(UIElement child, double right, Action click) {
+        var b = new Border { Width = 20, Height = 20, CornerRadius = new CornerRadius(10), Child = child, Background = Brushes.Transparent, Cursor = Cursors.Arrow, Opacity = 0, IsHitTestVisible = false,
+                             HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 5, right, 0) };
+        Grid.SetColumnSpan(b, 2);
+        b.MouseEnter += (s, e) => b.Background = Overlay(0x1E);
+        b.MouseLeave += (s, e) => b.Background = Brushes.Transparent;
+        b.MouseLeftButtonUp += (s, e) => { e.Handled = true; click(); };
+        return b;
+    }
+
     void HoverIn() {
         hovering = true;
-        Fade(closeBtn, 0.85, 120);
-        if (expanded && !collapsing && (hasExtras || size == 0) && !hoverOpen) { hoverOpen = true; Relayout(); }
+        if (!expanded || collapsing) return;
+        bool grows = !FullLayout;
+        hoverOpen = true;
+        if (grows) Relayout(); else ShowControls();
     }
 
     void HoverOut() {
         hovering = false;
-        Fade(closeBtn, 0, 160);
         if (collapseAt < DateTime.Now.AddSeconds(1.5)) collapseAt = DateTime.Now.AddSeconds(1.5);
-        if (!pinned && hoverOpen && !typing && reply.Text.Length == 0 && expanded && !collapsing) { hoverOpen = false; Relayout(); }
+        CloseMenu();
+        if (!expanded || collapsing) return;
+        if (pinned || typing || reply.Text.Length > 0) { ShowControls(); return; }
+        hoverOpen = listOpen = replyOpen = false;
+        Relayout();
     }
+
+    /// What only shows under the mouse. The time makes room for the arrow, like on a Mac.
+    void ShowControls() {
+        bool on = hovering && expanded && !collapsing && FullLayout, more = on && !pinned && choices.Count > 0;
+        bool options = more && !listOpen && !replyOpen;
+        Show(chevronBtn, more); Show(dotsBtn, on && !pinned && listOpen);
+        Show(optionsBtn, options);
+        Fade(timeBox, more ? 0 : 1, 140);
+        MaskBody(options);
+        Show(closePane.Root, on || (hovering && expanded && !collapsing));
+        turn.BeginAnimation(RotateTransform.AngleProperty, new DoubleAnimation(listOpen ? 90 : 0, TimeSpan.FromSeconds(0.6)) { EasingFunction = new SpringEase(0.36, 0.85, 0.6, 0) });
+        // More messages behind this one: the edge of the next card shows below it.
+        bool shelf = lastMore > 0 && expanded && !collapsing && FullLayout && !listOpen && !replyOpen && !pinned;
+        if (shelf) shelfPane.Root.Visibility = Visibility.Visible;
+        Fade(shelfPane.Root, shelf ? 1 : 0, shelf ? 260 : 120, shelf ? 260 : 0);
+    }
+
+    static void Show(UIElement el, bool on) {
+        el.IsHitTestVisible = on;
+        Fade(el, on ? 1 : 0, on ? 160 : 110);
+    }
+
+    // The last line of the message runs out before the Options button instead of under it.
+    void MaskBody(bool on) {
+        if (!on) {
+            if (bodyFade == null) return;
+            var back = new ColorAnimation(Colors.Black, TimeSpan.FromMilliseconds(120));
+            var mine = bodyFade;
+            back.Completed += (s, e) => { if (bodyFade == mine) { bodyText.OpacityMask = null; bodyFade = null; } };
+            if (listOpen || replyOpen) { bodyText.OpacityMask = null; bodyFade = null; }  // it may get more lines now
+            else bodyFade.BeginAnimation(GradientStop.ColorProperty, back);
+            return;
+        }
+        optionsBtn.Margin = new Thickness(0, 0, 9, bodyText.ActualHeight > 17 ? 6 : 9);  // clear of the line above
+        double w = bodyText.ActualWidth, h = bodyText.ActualHeight, end = w + 14 - 9 - optionsBtn.ActualWidth - 4;
+        if (w < 1 || h < 1 || end < 20) return;
+        bodyFade = new GradientStop(Colors.Black, end / w);
+        var fade = new LinearGradientBrush { StartPoint = new Point(0, 0), EndPoint = new Point(1, 0) };
+        fade.GradientStops.Add(new GradientStop(Colors.Black, Math.Max(0, (end - 26) / w)));
+        fade.GradientStops.Add(bodyFade);
+        var d = new DrawingGroup();
+        if (h > 17) d.Children.Add(new GeometryDrawing(Brushes.Black, null, new RectangleGeometry(new Rect(0, 0, w, h - 16))));
+        d.Children.Add(new GeometryDrawing(fade, null, new RectangleGeometry(new Rect(0, Math.Max(0, h - 16), w, Math.Min(16, h)))));
+        bodyText.OpacityMask = new DrawingBrush(d) { ViewboxUnits = BrushMappingMode.Absolute, Viewbox = new Rect(0, 0, w, h), ViewportUnits = BrushMappingMode.Absolute, Viewport = new Rect(0, 0, w, h), Stretch = Stretch.Fill };
+        bodyFade.BeginAnimation(GradientStop.ColorProperty, new ColorAnimation(Color.FromArgb(0, 0, 0, 0), TimeSpan.FromMilliseconds(160)));
+    }
+    GradientStop bodyFade;
+
+    // ---- the menu: a separate piece of glass, 24 high entries, blue under the mouse
+    bool menuShown;
+
+    void OpenMenu(System.Collections.Generic.List<Choice> items, string title, FrameworkElement at, double gap) {
+        if (items.Count == 0) return;
+        double s = Scales[size];
+        var col = new StackPanel { Margin = new Thickness(5, 5, 5, 5) };
+        var ink = Ink(1);
+        if (title != null) col.Children.Add(new TextBlock { Text = title, FontSize = 13, FontWeight = FontWeights.SemiBold, Foreground = Ink(0.38), Height = 24, Padding = new Thickness(10, 3, 10, 0), TextTrimming = TextTrimming.CharacterEllipsis, MaxWidth = 250 });
+        foreach (var c in items) {
+            var choice = c;
+            var t = new TextBlock { Text = c.Text, FontSize = 13, Foreground = ink, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10, 0, 14, 1), TextTrimming = TextTrimming.CharacterEllipsis, MaxWidth = 230 };
+            var b = new Border { Height = 24, CornerRadius = new CornerRadius(8), Background = Brushes.Transparent, Child = t, Cursor = Cursors.Arrow };
+            b.MouseEnter += (o, e) => { b.Background = Blue(true); t.Foreground = Brushes.White; };
+            b.MouseLeave += (o, e) => { b.Background = Brushes.Transparent; t.Foreground = ink; };
+            b.MouseLeftButtonUp += (o, e) => { e.Handled = true; CloseMenu(); choice.Run(); };
+            col.Children.Add(b);
+        }
+        menuPane.Content.Children.Clear();
+        menuPane.Content.Children.Add(col);
+        col.LayoutTransform = new ScaleTransform(s, s);
+        col.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+        double w = Math.Ceiling(Math.Max(col.DesiredSize.Width, 120 * s)), h = Math.Ceiling(col.DesiredSize.Height);
+        var p = at.TransformToVisual(card).Transform(new Point(at.ActualWidth, at.ActualHeight));
+        double cardW = card.ActualWidth, right = LeftFor(cardW) + cardW - EarW + (FennLayout.Placement == "right" ? 0 : 10 * s);
+        double k = FennLayout.Scale();  // on whole pixels, for sharp text
+        menuPane.Layout(Math.Round((right - w) * k) / k, Math.Round((p.Y + gap * s) * k) / k, w, h, 12 * s);
+        menuShown = true;
+        NeedRows();
+        var grow = new ScaleTransform(0.86, 0.86);
+        menuPane.Root.RenderTransformOrigin = new Point(0.85, 0);
+        menuPane.Root.RenderTransform = grow;
+        menuPane.Root.Visibility = Visibility.Visible;
+        menuPane.Root.IsHitTestVisible = true;
+        var pop = new DoubleAnimation(1, TimeSpan.FromSeconds(0.6)) { EasingFunction = new SpringEase(0.32, 0.78, 0.6, 0) };
+        grow.BeginAnimation(ScaleTransform.ScaleXProperty, pop);
+        grow.BeginAnimation(ScaleTransform.ScaleYProperty, pop);
+        Fade(menuPane.Root, 1, 120);
+    }
+
+    void CloseMenu() {
+        if (!menuShown) return;
+        menuShown = false;
+        menuPane.Root.IsHitTestVisible = false;
+        FadeAway(menuPane.Root, 140, () => !menuShown);
+    }
+
+    // ---- the expanded bubble: every choice on a line of its own
+    void BuildList() {
+        list.Children.Clear();
+        for (int i = 0; i < choices.Count; i++) {
+            var choice = choices[i];
+            list.Children.Add(new Border { Height = 1, Background = Overlay(dark ? (byte)0x22 : (byte)0x1C), Margin = new Thickness(i == 0 ? 12 : 16, 0, i == 0 ? 12 : 16, i == 0 ? 3 : 0) });
+            var t = new TextBlock { Text = choice.Text, FontSize = 13, FontWeight = FontWeights.Medium, Foreground = Ink(1), HorizontalAlignment = HorizontalAlignment.Center,
+                                    VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
+            var b = new Border { Height = 28, Margin = new Thickness(9, 0, 9, 0), CornerRadius = new CornerRadius(8), Background = Brushes.Transparent, Child = t, Cursor = Cursors.Arrow };
+            b.MouseEnter += (s, e) => b.Background = Overlay(0x1C);
+            b.MouseLeave += (s, e) => b.Background = Brushes.Transparent;
+            b.MouseLeftButtonUp += (s, e) => { e.Handled = true; CloseMenu(); choice.Run(); };
+            list.Children.Add(b);
+        }
+    }
+
+    // Apple's colours for text and buttons (macOS 27 design file)
+    SolidColorBrush Ink(double a) { return dark ? B((byte)(0xF5 * a), 0xF5, 0xF5, 0xF5) : B((byte)(0xFF * a), 0x1A, 0x1A, 0x1A); }
+    SolidColorBrush Blue(bool menu) { return new SolidColorBrush(BlueColor(menu)); }
+    Color BlueColor(bool menu) { return menu ? Color.FromRgb(0x00, 0x69, 0xF9) : dark ? Color.FromRgb(0x00, 0x91, 0xFF) : Color.FromRgb(0x00, 0x88, 0xFF); }
 
     // ------------------------------------------------------------------ window bits
 
@@ -1081,6 +1358,20 @@ public class Bubble : Window {
 
     void KeepOnTop() {
         if (hwnd != IntPtr.Zero) SetWindowPos(hwnd, new IntPtr(-1), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010);
+    }
+
+    void StartReply() {
+        replyOpen = true;
+        listOpen = false;
+        Relayout();
+        StartTyping();
+    }
+
+    void StopTyping() {
+        typing = replyOpen = false;
+        NoActivate(true);
+        if (!hovering) hoverOpen = false;
+        if (expanded && !collapsing) Relayout();
     }
 
     void StartTyping() {
@@ -1097,20 +1388,24 @@ public class Bubble : Window {
 
     void ApplyTheme() {
         bool glassy = style != "solid";
-        var strong = dark ? Brushes.White : B(0xFF, 0x15, 0x15, 0x1A);
+        SolidColorBrush strong;
         var dim = dark ? B(0xA8, 0xFF, 0xFF, 0xFF) : B(0x99, 0, 0, 0);
-        appText.Foreground = dim; whenText.Foreground = dim; closeGlyph.Stroke = strong;
-        titleText.Foreground = strong;
-        bodyText.Foreground = dark ? B(0xDD, 0xFF, 0xFF, 0xFF) : B(0xCC, 0, 0, 0);
+        whenText.Foreground = dim; closeGlyph.Stroke = Ink(0.9);
+        titleText.Foreground = bodyText.Foreground = strong = Ink(1);
+        chevron.Stroke = optionsArrow.Stroke = Ink(0.85);
+        ((TextBlock)((StackPanel)optionsBtn.Child).Children[0]).Foreground = Ink(0.9);
+        foreach (Ellipse d in ((StackPanel)dotsBtn.Child).Children) d.Fill = Ink(0.7);
+        optionsBtn.Background = ButtonFill(false);
+        BuildList();
         moreText.Foreground = new SolidColorBrush(dark ? Lighten(accent, 0.25) : accent);
         cText.Foreground = strong;
         replyHint.Foreground = dim;
         reply.Foreground = strong; reply.CaretBrush = strong;
         // On Glass the shader draws all of these as glass of their own.
         replyBox.Background = glassOn ? Brushes.Transparent : Overlay(0x1C); replyBox.BorderBrush = glassOn ? Brushes.Transparent : Overlay(0x26);
-        sendBtn.Background = glassOn ? Brushes.Transparent : new SolidColorBrush(accent);
+        sendBtn.Background = glassOn ? Brushes.Transparent : Blue(false);
         foreach (Border b in buttons.Children) StyleButton(b);
-        foreach (Border b in muteRow.Children) StyleButton(b);
+        LookPanes();
 
         if (!live) card.Effect = glassOn ? glassShadow : cardShadow;
         glassHost.Effect = glassOn ? glass : null;
@@ -1170,25 +1465,26 @@ public class Bubble : Window {
     void GlassPills(object sender, EventArgs e) {
         int n = 0;
         if (glassOn && content.Visibility == Visibility.Visible && content.Opacity > 0.01) {
-            // More tint than the bubble. Over something dark that would leave black holes, so it turns grey there.
-            byte grey = (byte)(dark ? 0x0E + 0x26 * Math.Max(0, 1 - glassLight * 2.5) : 0xFF);
-            Color plain = dark ? Color.FromRgb(grey, (byte)(grey + 1), (byte)(grey + 5)) : Colors.White;
-            double more = dark ? 0.34 : 0.45;
-            if (actionsRow.Visibility == Visibility.Visible) {
-                AddPill(ref n, replyBox, plain, more, actionsRow);
-                AddPill(ref n, sendBtn, accent, 0.72, actionsRow);
-                foreach (Border b in buttons.Children) AddPill(ref n, b, b.Tag is Color ? (Color)b.Tag : plain, b.Tag is Color ? 0.72 : more, actionsRow);
+            // Grey like Apple's over something dark; over something bright more tint instead, so white text stays clear.
+            byte grey = (byte)(dark ? 0x14 + 0x58 * Math.Max(0, 1 - glassLight * 1.9) : 0x90);
+            Color plain = dark ? Color.FromRgb(grey, (byte)(grey + 1), (byte)(grey + 4)) : Color.FromRgb(grey, grey, grey);
+            double more = dark ? 0.42 : 0.22, solid = 0.94;
+            AddPill(ref n, optionsBtn, plain, more, optionsBtn, 1);
+            if (replyRow.Visibility == Visibility.Visible) {
+                AddPill(ref n, replyBox, plain, dark ? 0.3 : 0.14, replyRow, 1);
+                AddPill(ref n, sendBtn, BlueColor(false), solid, replyRow, 1);
             }
-            if (muteRow.Visibility == Visibility.Visible) foreach (Border b in muteRow.Children) AddPill(ref n, b, plain, more, muteRow);
+            if (buttons.Visibility == Visibility.Visible)
+                foreach (Border b in buttons.Children) AddPill(ref n, b, b.Tag is Color ? (Color)b.Tag : plain, b.Tag is Color ? solid : more, buttons, b.Opacity);
         }
         for (int i = n; i < glassPills; i++) glass.NoPill(i);
         glassPills = n;
     }
     int glassPills;
 
-    void AddPill(ref int n, Border b, Color c, double amount, UIElement row) {
+    void AddPill(ref int n, Border b, Color c, double amount, UIElement row, double visible) {
         if (n >= GlassEffect.Pills || b.Visibility != Visibility.Visible || b.ActualWidth <= 0 || row.Opacity < 0.01) return;
-        try { glass.Pill(n, b.TransformToVisual(inner).TransformBounds(new Rect(0, 0, b.ActualWidth, b.ActualHeight)), c, amount, row.Opacity * content.Opacity * b.Opacity); n++; }
+        try { glass.Pill(n, b.TransformToVisual(inner).TransformBounds(new Rect(0, 0, b.ActualWidth, b.ActualHeight)), c, amount, row.Opacity * content.Opacity * visible); n++; }
         catch (InvalidOperationException) { }  // not laid out yet
     }
 
@@ -1230,6 +1526,17 @@ public class Bubble : Window {
         Canvas.SetLeft(softHost, -CardLeft() - padX);
         Canvas.SetTop(softHost, -padY);
         if (live) ShapeShade();
+        double s = Scales[size], left = CardLeft();
+        // The close button sits on the corner, half outside. At the very top of the screen it moves down to stay whole.
+        double cx = left + EarW + 4 * s, cy = Math.Max(5.5 * s, 10 * s + 1.5 - (pill.Top - FennLayout.Work().Top));
+        closePane.Layout(cx - 10 * s, cy - 10 * s, 20 * s, 20 * s, 10 * s);
+        double sw = w - 2 * EarW - 32 * s;
+        if (sw > 60) {
+            shelfPane.Layout(left + EarW + 16 * s, h - 32 * s, sw, 40 * s, cornerSize);
+            var hole = outline.Clone();
+            hole.Transform = new TranslateTransform(-EarW - 16 * s, -h + 32 * s);
+            shelfPane.Hole(hole);
+        }
     }
 
     double padX, padY;
@@ -1259,13 +1566,15 @@ public class Bubble : Window {
         ApplyTheme();
         Reshape();
     }
+    WriteableBitmap PaneImage { get { return glassImage; } }
 
-    void GlassPicture(byte[] px, int w, int h) {
+    void GlassPicture(byte[] px, int w, int h, int rows) {
         if (glassImage == null || glassImage.PixelWidth != w || glassImage.PixelHeight != h) {
             glassImage = new WriteableBitmap(w, h, 96, 96, PixelFormats.Bgr32, null);
             backdrop.Source = glassImage;
+            foreach (var p in new[] { shelfPane, menuPane, closePane }) p.Picture();
         }
-        glassImage.WritePixels(new Int32Rect(0, 0, w, h), px, w * 4, 0);
+        glassImage.WritePixels(new Int32Rect(0, 0, w, Math.Min(h, rows)), px, w * 4, 0);
         // How bright it is behind the card.
         double s = Width / (w - 2 * GlassPad), sum = 0, wide = Math.Min(Wide, Width - 2 * Pad);  // the same part while it grows
         int n = 0, x0 = GlassPad + (int)(LeftFor(wide) / s), x1 = Math.Min(w, x0 + (int)(wide / s)), y1 = Math.Min(h, GlassPad + (int)(96 / s));
@@ -1279,6 +1588,12 @@ public class Bubble : Window {
         TintGlass(liveGlass);
     }
 
+    void LookPanes() {
+        shelfPane.Look(glassOn, style, 0);
+        menuPane.Look(glassOn, style, 1);
+        closePane.Look(glassOn, style, 2);
+    }
+
     /// Like Apple's: more tint where the text would get hard to read, a lighter
     /// shadow over something bright and even.
     void TintGlass(bool smooth) {
@@ -1287,6 +1602,7 @@ public class Bubble : Window {
         var to = dark ? new Point4D(0.045, 0.05, 0.07, Math.Min(0.515, 0.27 + 0.29 * glassLight)) : new Point4D(1, 1, 1, 0.66 - 0.24 * glassLight);
         var time = TimeSpan.FromMilliseconds(smooth ? 900 : 0);  // slowly: passing lines of text must not make the bubble pulse
         glass.Colour(to);
+        shelfPane.Tint(to, time);
         glass.BeginAnimation(GlassEffect.TintAmountProperty, new DoubleAnimation(to.W, time));
         glassShadow.BeginAnimation(DropShadowEffect.OpacityProperty, new DoubleAnimation(0.5 - 0.18 * glassLight, time));
     }
@@ -1315,24 +1631,33 @@ public class Bubble : Window {
         padY = GlassPad * Height / h;
         glassImage = null;
         glassTinted = -1;
-        GlassPicture(Padded(glassPhoto, w, h, GlassPad), w + GlassPad * 2, h + GlassPad * 2);
+        GlassPicture(Padded(glassPhoto, w, h, GlassPad), w + GlassPad * 2, h + GlassPad * 2, h + GlassPad * 2);
     }
 
     void GlassLive() {
         double dpi = FennLayout.Scale();
         int turn = ++glassTurn;
         liveGlass = LiveBlur.GlassStart((int)Math.Round(Left * dpi), (int)Math.Round(Top * dpi), (int)Math.Round(Width * dpi), (int)Math.Round(Height * dpi),
-            GlassPad, glassPhoto, (px, w, h) => {
+            GlassPad, glassPhoto, (px, w, rows) => {
                 bool waiting;
                 lock (glassLock) { waiting = glassNext != null; glassNext = px; }
                 if (waiting) return;
                 Dispatcher.BeginInvoke(DispatcherPriority.Render, new Action(() => {
                     byte[] now;
                     lock (glassLock) { now = glassNext; glassNext = null; }
-                    if (now != null && liveGlass && turn == glassTurn) GlassPicture(now, w, h);
+                    if (now != null && liveGlass && turn == glassTurn) GlassPicture(now, w, glassImage.PixelHeight, rows);
                 }));
             });
         glassPhoto = null;
+        NeedRows();
+    }
+
+    /// Only the rows behind something visible are read back from the graphics card.
+    void NeedRows() {
+        if (!liveGlass) return;
+        double down = Math.Max(toH, card.ActualHeight) + (lastMore > 0 ? 14 : 4);
+        if (menuShown) down = Math.Max(down, menuPane.Y + menuPane.H);
+        LiveBlur.GlassRows((int)Math.Ceiling((down + 30) * FennLayout.Scale()));
     }
 
     // ---- the live blur (Tinted on Windows 11): see liveblur.cs. The photographed
@@ -1471,18 +1796,24 @@ public class Bubble : Window {
 
     bool FullLayout { get { return size != 0 || hoverOpen; } }
 
-    bool muteOpen, actionsShown, muteShown, fullShown = true;
+    bool listOpen, replyOpen, listShown, replyShown, callShown, fullShown = true;
 
     Size Target() {
-        if (!hoverOpen) muteOpen = false;
         if (!FullLayout) return new Size(CompactW + 2 * EarW, PillH);
         double s = Scales[size];
-        actionsRow.Visibility = hoverOpen && hasExtras ? Visibility.Visible : Visibility.Collapsed;
-        muteRow.Visibility = muteOpen ? Visibility.Visible : Visibility.Collapsed;
+        buttons.Visibility = pinned ? Visibility.Visible : Visibility.Collapsed;
+        replyRow.Visibility = replyOpen ? Visibility.Visible : Visibility.Collapsed;
+        list.Visibility = listOpen ? Visibility.Visible : Visibility.Collapsed;
+        bodyText.MaxHeight = listOpen || pinned ? 96 : 32;
         content.LayoutTransform = new ScaleTransform(s, s);
         UpdateLayout();  // a changed text only reaches the measurements above it here
         content.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
-        return new Size(Math.Round(Wide * s) + 2 * EarW, Math.Ceiling(content.DesiredSize.Height) + 2);
+        if (bodyText.DesiredSize.Height > 33 != (face.VerticalAlignment == VerticalAlignment.Top)) {
+            bool tall = bodyText.DesiredSize.Height > 33;  // a long message: the photo stays at its top
+            face.VerticalAlignment = tall ? VerticalAlignment.Top : VerticalAlignment.Center;
+            face.Margin = new Thickness(13, tall ? 11 : 0, 0, 0);
+        }
+        return new Size(Math.Round(Wide * s) + 2 * EarW, Math.Ceiling(content.DesiredSize.Height));
     }
 
     void ShowLayout() {
@@ -1492,7 +1823,7 @@ public class Bubble : Window {
         content.IsHitTestVisible = compact.IsHitTestVisible = true;
     }
 
-    /// Hover, leave, the mute menu: the card springs to its new size and what is in it
+    /// Hover (at XS), the list, the reply field: the card springs to its new size and what is in it
     /// comes and goes with it.
     void Relayout() {
         double before = card.ActualHeight;
@@ -1502,6 +1833,8 @@ public class Bubble : Window {
         // Opening has a hint of bounce; closing just settles, so it never cuts into the text.
         Spring(t.Width, t.Height, grows ? 0.42 : 0.38, grows ? 0.8 : 1);
         ShowRows(true);
+        ShowControls();
+        NeedRows();
         if (fullShown == FullLayout) return;
         fullShown = FullLayout;
         UIElement now = fullShown ? (UIElement)content : compact, old = fullShown ? (UIElement)compact : content;
@@ -1512,10 +1845,11 @@ public class Bubble : Window {
         FadeAway(old, 130, () => old != (fullShown ? (UIElement)content : compact));
     }
 
-    /// The buttons and the mute menu, after Target() measured with or without them.
+    /// The rows below the message, after Target() measured with or without them.
     void ShowRows(bool smooth) {
-        ShowRow(actionsRow, hoverOpen && hasExtras, ref actionsShown, smooth, () => !(hoverOpen && hasExtras));
-        ShowRow(muteRow, muteOpen, ref muteShown, smooth, () => !muteOpen);
+        ShowRow(buttons, pinned, ref callShown, smooth, () => !pinned);
+        ShowRow(replyRow, replyOpen, ref replyShown, smooth, () => !replyOpen);
+        ShowRow(list, listOpen, ref listShown, smooth, () => !listOpen);
     }
 
     void ShowRow(FrameworkElement row, bool show, ref bool shown, bool smooth, Func<bool> gone) {
@@ -1549,59 +1883,41 @@ public class Bubble : Window {
 
     public void Pop(string id, string app, string title, string body, string image, int more, double seconds, string when, string hint, string[] labels, string badge, bool muted, bool call, bool silent) {
         current = id;
-        appText.Text = app;
         whenText.Text = when;
         moreText.Text = more > 0 ? "+" + more + " more" : "";
         lastApp = app; lastTitle = title; lastBody = body ?? ""; lastMore = more;
         RenderTexts();
         SetAvatar(image, app);
         var badgeBrush = LoadBrush(badge, 48);
-        appBadgeRing.Visibility = cAppBadgeRing.Visibility = badgeBrush != null ? Visibility.Visible : Visibility.Collapsed;
-        appBadge.Fill = cAppBadge.Fill = badgeBrush;
-        appBadgeRing.Background = cAppBadgeRing.Background = dark ? B(0xFF, 0x16, 0x17, 0x1C) : B(0xFF, 0xF4, 0xF4, 0xF6);
+        appBadge.Visibility = cAppBadge.Visibility = badgeBrush != null ? Visibility.Visible : Visibility.Collapsed;
+        appBadge.Background = cAppBadge.Background = badgeBrush;
 
-        // Reply box and the toast's own buttons, revealed on hover.
-        replyBox.Visibility = string.IsNullOrEmpty(hint) ? Visibility.Collapsed : Visibility.Visible;
-        sendBtn.Visibility = replyBox.Visibility;
+        // Reply and the toast's own buttons go into the Options menu and the expanded list.
+        CloseMenu();
         replyHint.Text = hint;
         reply.Text = "";
         buttons.Children.Clear();
+        choices = new System.Collections.Generic.List<Choice>();
         pinned = call;
         if (call) {
             // A call: Accept, Decline and Mute (the ringtone), out until one is used.
-            replyBox.Visibility = sendBtn.Visibility = Visibility.Collapsed;
-            buttons.Children.Add(CallPill("Accept", "accept", Color.FromRgb(0x2E, 0xBD, 0x59)));
-            buttons.Children.Add(CallPill("Decline", "decline", Color.FromRgb(0xE5, 0x48, 0x4D)));
+            buttons.Children.Add(CallPill("Accept", "accept", dark ? Color.FromRgb(0x30, 0xD1, 0x58) : Color.FromRgb(0x34, 0xC7, 0x59)));
+            buttons.Children.Add(CallPill("Decline", "decline", dark ? Color.FromRgb(0xFF, 0x42, 0x45) : Color.FromRgb(0xFF, 0x38, 0x3C)));
             buttons.Children.Add(CallPill(silent ? "Muted" : "Mute", "mute", null));
-            labels = new string[0];
+        } else {
+            if (!string.IsNullOrEmpty(hint)) choices.Add(new Choice { Text = "Reply", Run = StartReply });
+            for (int i = 0; i < labels.Length; i++) {
+                if (labels[i].Length == 0) continue;
+                int index = i;
+                choices.Add(new Choice { Text = labels[i], Run = () => { Say("action|" + current + "|" + index); Collapse(); } });
+            }
+            BuildMute(muted);
+            if (choices.Count == 0) choices = new System.Collections.Generic.List<Choice>(muteChoices);  // nothing of its own: straight to muting
         }
-        for (int i = 0; i < labels.Length; i++) {
-            if (labels[i].Length == 0) continue;
-            int index = i;
-            var b = new Border { CornerRadius = new CornerRadius(15), Height = 30, Padding = new Thickness(13, 0, 13, 0), Margin = new Thickness(6, 0, 0, 0),
-                                 BorderThickness = new Thickness(1), Cursor = Cursors.Hand,
-                                 Child = new TextBlock { Text = labels[i], FontSize = 12, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center } };
-            StyleButton(b);
-            b.MouseEnter += (s, e) => b.Background = ButtonFill(true);
-            b.MouseLeave += (s, e) => b.Background = ButtonFill(false);
-            b.MouseLeftButtonUp += (s, e) => { e.Handled = true; Say("action|" + current + "|" + index); Collapse(); };
-            buttons.Children.Add(b);
-        }
-        // Our own button: mute this app for a while (replaces e.g. "Remind in 1 Hour").
-        if (!call) {
-            var mutePill = Pill(muted ? "Muted" : "Mute for", ToggleMuteMenu);
-            muteLabel = (TextBlock)mutePill.Child;
-            buttons.Children.Add(mutePill);
-            BuildMuteMenu(muted);
-        }
-        bool own = replyBox.Visibility == Visibility.Visible && buttons.Children.Count > 0;
-        Grid.SetRow(buttons, own ? 1 : 0);
-        Grid.SetColumn(buttons, own ? 0 : 2);
-        Grid.SetColumnSpan(buttons, own ? 3 : 1);
-        buttons.HorizontalAlignment = own ? HorizontalAlignment.Left : HorizontalAlignment.Stretch;
-        buttons.Margin = own ? new Thickness(-6, 8, 0, 0) : new Thickness(0);
-        muteOpen = false;
-        hasExtras = true;
+        BuildList();
+        listOpen = replyOpen = false;
+        bodyText.OpacityMask = null;
+        bodyFade = null;
         collapseAt = DateTime.Now.AddSeconds(Math.Max(2, seconds));
 
         if (expanded && !collapsing) {
@@ -1611,6 +1927,9 @@ public class Bubble : Window {
             var t2 = Target();
             Spring(t2.Width, t2.Height, 0.42, 0.72);
             ShowRows(true);
+            UpdateLayout();
+            ShowControls();
+            NeedRows();
             UIElement shown = FullLayout ? (UIElement)content : compact;
             shown.Opacity = 0.15;
             Fade(shown, 1, 220);
@@ -1619,7 +1938,7 @@ public class Bubble : Window {
         collapsing = false;
         expanded = true;
         hoverOpen = pinned;
-        typing = false;
+        hovering = typing = false;
         PickGlass();
         Place();
         CaptureBackdrop();
@@ -1638,7 +1957,10 @@ public class Bubble : Window {
         HookMouse(true);
         moveEase = null;
         var t = Target();
+        toH = t.Height;
         ShowRows(false);
+        ShowControls();
+        NeedRows();
         if (FennLayout.AutoHide) {
             // Fenn's notch is tucked away: a pill flies down from the top edge
             // and grows into the bubble on the way, like the notch coming out.
@@ -1699,9 +2021,9 @@ public class Bubble : Window {
     }
 
     Border CallPill(string label, string what, Color? fill) {
-        var t = new TextBlock { Text = label, FontSize = 12, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center };
-        var b = new Border { CornerRadius = new CornerRadius(15), Height = 30, Padding = new Thickness(15, 0, 15, 0), Margin = new Thickness(6, 0, 0, 0),
-                             BorderThickness = new Thickness(1), Cursor = Cursors.Hand, Child = t };
+        var t = new TextBlock { Text = label, FontSize = 13, FontWeight = FontWeights.Medium, VerticalAlignment = VerticalAlignment.Center };
+        var b = new Border { CornerRadius = new CornerRadius(14), Height = 28, Padding = new Thickness(16, 0, 16, 1), Margin = new Thickness(6, 0, 0, 0),
+                             BorderThickness = new Thickness(0), Cursor = Cursors.Hand, Child = t };
         if (fill.HasValue) b.Tag = fill.Value;
         StyleButton(b);
         b.MouseEnter += (s, e) => { if (fill.HasValue) b.Opacity = 0.85; else b.Background = ButtonFill(true); };
@@ -1740,7 +2062,10 @@ public class Bubble : Window {
         collapsing = true;
         typing = false;
         NoActivate(true);
-        Fade(closeBtn, 0, 100);
+        CloseMenu();
+        leave.Stop();
+        hovering = false;
+        ShowControls();
         if (FennLayout.AutoHide) {
             // The fly-in played backwards: the content fades, the bubble shrinks
             // back to a notch (the same bounce, reversed) and, overlapping the
@@ -1755,7 +2080,7 @@ public class Bubble : Window {
                 BeginTime = TimeSpan.FromMilliseconds(GrowMs + 110 - 300) };
             up.Completed += (s2, e2) => {
                 if (!collapsing) return;
-                collapsing = false; expanded = false; hoverOpen = false;
+                collapsing = false; expanded = false; hoverOpen = listOpen = replyOpen = false;
                 HookMouse(false);
                 LiveStop();
                 Hide();
@@ -1768,7 +2093,6 @@ public class Bubble : Window {
         }
         Fade(content, 0, 140);
         Fade(compact, 0, 140);
-        Fade(closeBtn, 0, 100);
         var ease = new CubicEase { EasingMode = EasingMode.EaseInOut };
         var w = new DoubleAnimation(PillW + 2 * EarW, TimeSpan.FromMilliseconds(ShrinkMs)) { EasingFunction = ease, BeginTime = TimeSpan.FromMilliseconds(60) };
         var h = new DoubleAnimation(PillH, TimeSpan.FromMilliseconds(ShrinkMs)) { EasingFunction = ease, BeginTime = TimeSpan.FromMilliseconds(60) };
@@ -1778,7 +2102,7 @@ public class Bubble : Window {
             var f = new DoubleAnimation(0, TimeSpan.FromMilliseconds(140));
             f.Completed += (s2, e2) => {
                 if (!collapsing) return;
-                collapsing = false; expanded = false; hoverOpen = false;
+                collapsing = false; expanded = false; hoverOpen = listOpen = replyOpen = false;
                 HookMouse(false);
                 LiveStop();
                 Hide();
@@ -1852,7 +2176,7 @@ public class Bubble : Window {
                     string was = style;
                     style = f[1] == "glass" || f[1] == "tinted" ? f[1] : "solid";
                     int sz; if (int.TryParse(f[2], out sz)) size = Math.Max(0, Math.Min(4, sz));
-                    cornerSize = Math.Round(26 * Scales[size]);
+                    cornerSize = Math.Round(20 * Scales[size]);
                     Reshape();
                     int tl; if (f.Length >= 4 && int.TryParse(f[3], out tl)) tint = Math.Max(0, Math.Min(3, tl));
                     if (style != was) { LiveStop(); if (glassOn) { glassOn = false; backdrop.Source = null; } }
@@ -2012,7 +2336,7 @@ public class GlassEffect : ShaderEffect {
 
     /// A bigger bubble is a thicker piece of glass: a wider rim that bends more.
     public void Shape(double w, double h, double r, double smooth, double ears) {
-        double rim = Math.Max(9, Math.Min(22, h * 0.24));
+        double rim = Math.Min(h * 0.3, Math.Max(9, Math.Min(22, h * 0.24)));
         SetValue(SizeProperty, new Point(w, h));
         SetValue(ShapeProperty, new Point4D(r, rim, rim * 3.6, ears > 0 ? 60 : 0));
         SetValue(SideProperty, new Point4D(ears, smooth, 0, 0));
@@ -2043,6 +2367,7 @@ public static class LiveBlur {
     static Action<IntPtr, int, int, int, int> show;
     static Action<IntPtr, double, double, double, double, double, double> shape;
     static int glassFails;
+    static Action<int> glassRows;
     static Action hide, glassStop;
     static volatile Action<int, int, int, int, int, byte[], int, Action<byte[], int, int>, Action<string>> glassStart;
 
@@ -2091,6 +2416,7 @@ public static class LiveBlur {
             glassStart = (Action<int, int, int, int, int, byte[], int, Action<byte[], int, int>, Action<string>>)Delegate.CreateDelegate(
                 typeof(Action<int, int, int, int, int, byte[], int, Action<byte[], int, int>, Action<string>>), tg, "Start");
             glassStop = (Action)Delegate.CreateDelegate(typeof(Action), tg, "Stop");
+            glassRows = (Action<int>)Delegate.CreateDelegate(typeof(Action<int>), tg, "Rows");
             type = ty;
         }
     }
@@ -2131,6 +2457,7 @@ public static class LiveBlur {
             return true;
         } catch (Exception e) { glassStart = null; Note(e); return false; }
     }
+    public static void GlassRows(int rows) { if (glassRows != null) glassRows(rows); }
     public static void GlassStop() { if (glassStop != null) try { glassStop(); } catch { } }
 }
 
