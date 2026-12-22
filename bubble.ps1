@@ -644,8 +644,8 @@ public class Bubble : Window {
         var b = new Border { CornerRadius = new CornerRadius(15), Height = 30, Padding = new Thickness(13, 0, 13, 0), Margin = new Thickness(6, 0, 0, 0),
                              BorderThickness = new Thickness(1), Cursor = Cursors.Hand, Child = t };
         StyleButton(b);
-        b.MouseEnter += (s, e) => b.Background = Overlay(0x3A);
-        b.MouseLeave += (s, e) => b.Background = Overlay(0x24);
+        b.MouseEnter += (s, e) => b.Background = ButtonFill(true);
+        b.MouseLeave += (s, e) => b.Background = ButtonFill(false);
         b.MouseLeftButtonUp += (s, e) => { e.Handled = true; click(); };
         return b;
     }
@@ -1106,9 +1106,11 @@ public class Bubble : Window {
         cText.Foreground = strong;
         replyHint.Foreground = dim;
         reply.Foreground = strong; reply.CaretBrush = strong;
-        replyBox.Background = Overlay(0x1C); replyBox.BorderBrush = Overlay(0x26);
-        sendBtn.Background = new SolidColorBrush(accent);
+        // On Glass the shader draws all of these as glass of their own.
+        replyBox.Background = glassOn ? Brushes.Transparent : Overlay(0x1C); replyBox.BorderBrush = glassOn ? Brushes.Transparent : Overlay(0x26);
+        sendBtn.Background = glassOn ? Brushes.Transparent : new SolidColorBrush(accent);
         foreach (Border b in buttons.Children) StyleButton(b);
+        foreach (Border b in muteRow.Children) StyleButton(b);
 
         if (!live) card.Effect = glassOn ? glassShadow : cardShadow;
         glassHost.Effect = glassOn ? glass : null;
@@ -1162,16 +1164,43 @@ public class Bubble : Window {
         return Color.FromRgb((byte)(c.R + (255 - c.R) * t), (byte)(c.G + (255 - c.G) * t), (byte)(c.B + (255 - c.B) * t));
     }
 
+    SolidColorBrush ButtonFill(bool hover) { return glassOn ? (hover ? Overlay(0x1E) : Brushes.Transparent) : Overlay(hover ? (byte)0x3A : (byte)0x24); }
+
+    /// Tells the glass where the buttons and the reply field are, every frame while they show.
+    void GlassPills(object sender, EventArgs e) {
+        int n = 0;
+        if (glassOn && content.Visibility == Visibility.Visible && content.Opacity > 0.01) {
+            // More tint than the bubble. Over something dark that would leave black holes, so it turns grey there.
+            byte grey = (byte)(dark ? 0x0E + 0x26 * Math.Max(0, 1 - glassLight * 2.5) : 0xFF);
+            Color plain = dark ? Color.FromRgb(grey, (byte)(grey + 1), (byte)(grey + 5)) : Colors.White;
+            double more = dark ? 0.34 : 0.45;
+            if (actionsRow.Visibility == Visibility.Visible) {
+                AddPill(ref n, replyBox, plain, more, actionsRow);
+                AddPill(ref n, sendBtn, accent, 0.72, actionsRow);
+                foreach (Border b in buttons.Children) AddPill(ref n, b, b.Tag is Color ? (Color)b.Tag : plain, b.Tag is Color ? 0.72 : more, actionsRow);
+            }
+            if (muteRow.Visibility == Visibility.Visible) foreach (Border b in muteRow.Children) AddPill(ref n, b, plain, more, muteRow);
+        }
+        for (int i = n; i < glassPills; i++) glass.NoPill(i);
+        glassPills = n;
+    }
+    int glassPills;
+
+    void AddPill(ref int n, Border b, Color c, double amount, UIElement row) {
+        if (n >= GlassEffect.Pills || b.Visibility != Visibility.Visible || b.ActualWidth <= 0 || row.Opacity < 0.01) return;
+        try { glass.Pill(n, b.TransformToVisual(inner).TransformBounds(new Rect(0, 0, b.ActualWidth, b.ActualHeight)), c, amount, row.Opacity * content.Opacity * b.Opacity); n++; }
+        catch (InvalidOperationException) { }  // not laid out yet
+    }
+
     void StyleButton(Border b) {
         if (b.Tag is Color) {  // a call's Accept (green) or Decline (red)
             var c = (Color)b.Tag;
-            b.Background = new SolidColorBrush(c);
-            b.BorderBrush = new SolidColorBrush(c);
+            b.Background = b.BorderBrush = glassOn ? Brushes.Transparent : new SolidColorBrush(c);
             ((TextBlock)b.Child).Foreground = Brushes.White;
             return;
         }
-        b.Background = Overlay(0x24);
-        b.BorderBrush = Overlay(0x22);
+        b.Background = ButtonFill(false);
+        b.BorderBrush = glassOn ? Brushes.Transparent : Overlay(0x22);
         ((TextBlock)b.Child).Foreground = dark ? Brushes.White : B(0xFF, 0x15, 0x15, 0x1A);
     }
 
@@ -1317,7 +1346,11 @@ public class Bubble : Window {
 
     void LiveStart() {
         LiveStop();
-        if (glassOn) { if (glassPhoto != null) GlassLive(); return; }
+        if (glassOn) {
+            CompositionTarget.Rendering += GlassPills;
+            if (glassPhoto != null) GlassLive();
+            return;
+        }
         if (style != "tinted" || !LiveBlur.Usable()) return;
         double dpi = FennLayout.Scale();
         if (!LiveBlur.Show(hwnd, (int)Math.Round(Left * dpi), (int)Math.Round(Top * dpi),
@@ -1333,6 +1366,7 @@ public class Bubble : Window {
     }
 
     void LiveStop() {
+        CompositionTarget.Rendering -= GlassPills;
         if (liveGlass) { liveGlass = false; LiveBlur.GlassStop(); }
         if (!live) return;
         live = false;
@@ -1548,8 +1582,8 @@ public class Bubble : Window {
                                  BorderThickness = new Thickness(1), Cursor = Cursors.Hand,
                                  Child = new TextBlock { Text = labels[i], FontSize = 12, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center } };
             StyleButton(b);
-            b.MouseEnter += (s, e) => b.Background = Overlay(0x3A);
-            b.MouseLeave += (s, e) => b.Background = Overlay(0x24);
+            b.MouseEnter += (s, e) => b.Background = ButtonFill(true);
+            b.MouseLeave += (s, e) => b.Background = ButtonFill(false);
             b.MouseLeftButtonUp += (s, e) => { e.Handled = true; Say("action|" + current + "|" + index); Collapse(); };
             buttons.Children.Add(b);
         }
@@ -1670,8 +1704,8 @@ public class Bubble : Window {
                              BorderThickness = new Thickness(1), Cursor = Cursors.Hand, Child = t };
         if (fill.HasValue) b.Tag = fill.Value;
         StyleButton(b);
-        b.MouseEnter += (s, e) => { if (fill.HasValue) b.Opacity = 0.85; else b.Background = Overlay(0x3A); };
-        b.MouseLeave += (s, e) => { if (fill.HasValue) b.Opacity = 1; else b.Background = Overlay(0x24); };
+        b.MouseEnter += (s, e) => { if (fill.HasValue) b.Opacity = 0.85; else b.Background = ButtonFill(true); };
+        b.MouseLeave += (s, e) => { if (fill.HasValue) b.Opacity = 1; else b.Background = ButtonFill(false); };
         b.MouseLeftButtonUp += (s, e) => {
             e.Handled = true;
             Say("call|" + current + "|" + what);
@@ -1928,8 +1962,8 @@ public class GlassEffect : ShaderEffect {
     }
 
     static byte[] Build(byte[] src, string entry) {
-        IntPtr blob, err;
-        int hr = D3DCompile(src, new IntPtr(src.Length), null, IntPtr.Zero, IntPtr.Zero, entry, "ps_3_0", 1 << 15, 0, out blob, out err);
+        IntPtr blob, err;  // not fully optimised: that takes 6 seconds instead of 0.1, and the driver does it again anyway
+        int hr = D3DCompile(src, new IntPtr(src.Length), null, IntPtr.Zero, IntPtr.Zero, entry, "ps_3_0", 0, 0, out blob, out err);
         if (hr < 0) throw new Exception("glass.hlsl: " + (err == IntPtr.Zero ? hr.ToString("X") : Marshal.PtrToStringAnsi(Call(err, 3))));
         var c = new byte[Call(blob, 4).ToInt64()];
         Marshal.Copy(Call(blob, 3), c, 0, c.Length);
@@ -1957,9 +1991,24 @@ public class GlassEffect : ShaderEffect {
         ps.SetStreamSource(new MemoryStream(code));
         PixelShader = ps;
         foreach (var p in new[] { BackProperty, SizeProperty, ShapeProperty, SideProperty, OpticsProperty, TintProperty, TintAmountProperty }) UpdateShaderValue(p);
+        for (int i = 0; i < Pills; i++) { UpdateShaderValue(PillProperties[i]); UpdateShaderValue(PillTintProperties[i]); }
     }
 
     public void Colour(Point4D c) { SetValue(TintProperty, c); }
+
+    public const int Pills = 10;
+    static readonly DependencyProperty[] PillProperties = PillRegs("Pill", 10), PillTintProperties = PillRegs("PillTint", 20);
+    static DependencyProperty[] PillRegs(string name, int first) {
+        var d = new DependencyProperty[Pills];
+        for (int i = 0; i < Pills; i++) d[i] = Reg(name + i, typeof(Point4D), new Point4D(), first + i);
+        return d;
+    }
+    /// A pill of glass on the bubble: middle and half size, colour, how much of it, how visible.
+    public void Pill(int i, Rect at, Color c, double amount, double visible) {
+        SetValue(PillProperties[i], new Point4D(at.X + at.Width / 2, at.Y + at.Height / 2, at.Width / 2, at.Height / 2));
+        SetValue(PillTintProperties[i], new Point4D(c.R / 255.0, c.G / 255.0, c.B / 255.0, Math.Round(amount * 100) + Math.Max(0, Math.Min(0.99, visible))));
+    }
+    public void NoPill(int i) { SetValue(PillProperties[i], new Point4D()); SetValue(PillTintProperties[i], new Point4D()); }
 
     /// A bigger bubble is a thicker piece of glass: a wider rim that bends more.
     public void Shape(double w, double h, double r, double smooth, double ears) {

@@ -8,8 +8,15 @@ float4 Side    : register(c2);   // inset of the glass left and right (the notch
 float4 Optics  : register(c3);   // refractive index, its spread over red..blue, highlight strength, saturation
 float4 Tint    : register(c4);   // colour
 float TintAmount : register(c5);
+// The buttons and the reply field: smaller pills of glass on top. Middle and half size;
+// colour, and in w how much of it (whole hundredths) plus how visible it is (the fraction).
+#define PILLS 10
+float4 Pill[PILLS]     : register(c10);
+float4 PillTint[PILLS] : register(c20);
 static const float2 Prism = float2(1.1, 0.25);  // DIPs red and blue are apart from green all over the glass
 static const float RimSoft = 14;  // DIPs, at the very edge
+
+static const float PILL_THICK = 1.1, PILL_DEEP = 0.75;
 
 // Distance to the edge (negative inside) of a rounded rectangle.
 float Edge(float2 p, float2 half_, float r) {
@@ -26,6 +33,24 @@ float Bend(float slope, float depth, float n) {
 
 float4 main(float2 uv : TEXCOORD) : COLOR {
     float2 p = uv * Size;
+
+    // The nearest pill: how far its edge is and which way is out.
+    float near_ = 1000, pillR = 1;
+    float2 pillOut = 0;
+    float4 pillTint = 0;
+    [unroll] for (int j = 0; j < PILLS; j++) {
+        float2 e = p - Pill[j].xy;
+        float2 o = float2(sign(e.x) * max(abs(e.x) - Pill[j].z + Pill[j].w, 0), e.y);
+        float gap = Pill[j].w > 0 ? length(o) - Pill[j].w : 1000;
+        if (gap < near_) { near_ = gap; pillR = Pill[j].w; pillOut = o; pillTint = PillTint[j]; }
+    }
+    float there = frac(pillTint.w), inPill = saturate(0.5 - near_ * 1.25) * there;
+    pillOut = normalize(pillOut + 0.0001);
+    // Thinner than the bubble, so it bends less: a flat middle and a rim half its radius wide.
+    float pt = 1 - saturate(-near_ / (pillR * 0.55)), pt4 = pt * pt * pt * pt;
+    float ph = max(1 - pt4, 0.002);
+    float pslope = pt * pt * pt * sqrt(sqrt(ph)) / ph * PILL_THICK;
+    uv -= pillOut * Bend(pslope, pillR * PILL_DEEP, Optics.x) * inPill / Size;
     float up = Shape.w;
     float2 half_ = float2(Size.x - 2 * Side.x, Size.y + up) / 2;
     float2 c = p - float2(Size.x / 2, (Size.y - up) / 2);
@@ -43,7 +68,7 @@ float4 main(float2 uv : TEXCOORD) : COLOR {
     // light bends smoothly around the corner and not along a crease.
     float reach = min(max((1 + ease) * r, Shape.y), min(half_.x, half_.y));
     float2 q = abs(c) - half_ + reach;
-    float2 dir = q.x > 0 && q.y > 0 ? normalize(pow(max(q, 0) / reach, 1 + 2.4 * ease) + 0.00001) : (q.x > q.y ? float2(1, 0) : float2(0, 1));
+    float2 dir = q.x > 0 && q.y > 0 ? normalize(pow(abs(max(q, 0) / reach), 1 + 2.4 * ease) + 0.00001) : (q.x > q.y ? float2(1, 0) : float2(0, 1));
     dir *= float2(c.x < 0 ? -1 : 1, c.y < 0 ? -1 : 1);
 
     // The rim's cross-section is a squircle: h = (1 - (1 - t)^4)^(1/4).
@@ -71,6 +96,13 @@ float4 main(float2 uv : TEXCOORD) : COLOR {
     col = saturate(lerp(l, col, Optics.w));
     float3 raw = col;
     col = lerp(col, Tint.rgb, TintAmount);
+
+    // A pill sits on the glass: a breath of shadow around it, then more tint than the bubble has.
+    col *= 1 - 0.16 * there * exp(-max(near_, 0) / 2.2) * (1 - inPill);
+    col = lerp(col, pillTint.rgb, floor(pillTint.w) / 100 * inPill);
+    float pillFace = dot(pillOut, float2(-0.6, -0.8));
+    float pillLit = pillFace > 0 ? pillFace * pillFace : 0.5 * pillFace * pillFace;
+    col += lerp(1, raw, 0.35) * inPill * (exp(-near_ * near_ / 0.8) * (0.10 + 0.42 * pillLit) + exp(near_ / 4) * 0.07 * pillLit);
 
     // The light: a thin bright line where the rim faces it, a weaker one opposite,
     // where it leaves the glass again, and a soft glow just inside. It carries some of
