@@ -1201,6 +1201,7 @@ public class Bubble : Window {
         double s = Scales[size];
         actionsRow.Visibility = hoverOpen && hasExtras ? Visibility.Visible : Visibility.Collapsed;
         content.LayoutTransform = new ScaleTransform(s, s);
+        UpdateLayout();  // a changed text only reaches the measurements above it here
         content.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
         return new Size(Math.Round(Wide * s) + 2 * EarW, Math.Ceiling(content.DesiredSize.Height) + 2);
     }
