@@ -743,7 +743,7 @@ public class Bubble : Window {
             Canvas.SetLeft(Root, x); Canvas.SetTop(Root, y);
             Root.Width = w; Root.Height = h;
             var g = Rounded(w, h, r);
-            rim.Data = shade.Data = g;
+            rim.Data = shade.Data = Content.Clip = g;  // the content too: a highlight has the same corners
             body.Clip = hole == null ? g : new CombinedGeometry(GeometryCombineMode.Exclude, g, hole);
             if (!on) return;
             double rr = Math.Min(r, Math.Min(w, h) / 2);
