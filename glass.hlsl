@@ -71,6 +71,16 @@ float4 main(float2 uv : TEXCOORD) : COLOR {
     float2 dir = q.x > 0 && q.y > 0 ? normalize(pow(abs(max(q, 0) / reach), 1 + 2.4 * ease) + 0.00001) : (q.x > q.y ? float2(1, 0) : float2(0, 1));
     dir *= float2(c.x < 0 ? -1 : 1, c.y < 0 ? -1 : 1);
 
+    // The notch flares out into the screen edge: at the top its sides are quarter circles curving
+    // away, around a point outside of the glass. They take over from the straight sides there.
+    float ear = Side.x;
+    if (ear > 0 && p.y < ear) {
+        float2 away = float2(c.x < 0 ? p.x : Size.x - p.x, ear - p.y);
+        float reachOut = max(length(away), 0.001);
+        d = ear - reachOut;
+        dir = away / reachOut * float2(c.x < 0 ? -1 : 1, 1);
+    }
+
     // The rim's cross-section is a squircle: h = (1 - (1 - t)^4)^(1/4).
     float t = saturate(-d / Shape.y);
     float k = 1 - t, k4 = k * k * k * k;
@@ -88,7 +98,9 @@ float4 main(float2 uv : TEXCOORD) : COLOR {
     float3 col = 0;
     for (int i = -4; i <= 4; i++) {
         float3 at = max(far_ + wide * i / 4.0, -max(-d, 0));
-        col += float3(tex2Dlod(Back, float4(uv - to * at.r - prism, 0, 0)).r, tex2Dlod(Back, float4(uv - to * at.g, 0, 0)).g, tex2Dlod(Back, float4(uv - to * at.b + prism, 0, 0)).b)
+        // (Nothing is above the screen edge: the picture ends there.)
+        col += float3(tex2Dlod(Back, float4(clamp(uv - to * at.r - prism, 0.001, 0.999), 0, 0)).r, tex2Dlod(Back, float4(clamp(uv - to * at.g, 0.001, 0.999), 0, 0)).g,
+                      tex2Dlod(Back, float4(clamp(uv - to * at.b + prism, 0.001, 0.999), 0, 0)).b)
              * (5 - abs(i)) / 25.0;
     }
 
