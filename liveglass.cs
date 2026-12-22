@@ -107,6 +107,9 @@ sealed class Layer {
     public readonly IntPtr Hwnd;
     public IntPtr Tex;
     public int W, H;
+    public volatile bool Fresh;   // a new frame since it was last read
+    public byte[] Px;             // Fenn's windows only: the part behind the bubble, with how see-through it is
+    public bool Open;
     public readonly System.Diagnostics.Stopwatch Age = System.Diagnostics.Stopwatch.StartNew();
     readonly WGC.GraphicsCaptureItem item;
     readonly WGC.Direct3D11CaptureFramePool pool;
@@ -160,6 +163,7 @@ sealed class Layer {
                     }
                 }
             }
+            Fresh = true;
             changed();
         } catch { }  // the window closed meanwhile
     }
@@ -229,9 +233,12 @@ public static class LiveGlass {
         bool late;                                     // a picture is waiting for a window's first frame
         readonly uint me = (uint)System.Diagnostics.Process.GetCurrentProcess().Id;
         List<Layer> layers = new List<Layer>();        // the top one first
+        readonly List<Layer> fenn = new List<Layer>(); // Fenn's own windows, over all of them
+        double open;                                   // how much of Fenn's panel shows, 0 to 1
+        long openAt;
         readonly Dictionary<IntPtr, long> refused = new Dictionary<IntPtr, long>();  // left out until this time
         readonly System.Diagnostics.Stopwatch Clock = System.Diagnostics.Stopwatch.StartNew();
-        IntPtr basis, read;
+        IntPtr basis, read, readFenn;
         // A megabyte each: used in turn, so the bubble is long done with one when it comes around.
         static readonly byte[][] ring = new byte[4][];
         int turn;
@@ -267,7 +274,9 @@ public static class LiveGlass {
                 if (!Stopped) Failed(e.GetType().Name + " " + e.Message);
             } finally {
                 foreach (var l in layers) l.Dispose();
-                lock (Gpu.Lock) { Gpu.Free(ref basis); Gpu.Free(ref read); }
+                foreach (var l in fenn) l.Dispose();
+                fenn.Clear();
+                lock (Gpu.Lock) { Gpu.Free(ref basis); Gpu.Free(ref read); Gpu.Free(ref readFenn); }
                 if (broken) Gpu.Forget();
                 // Little is allocated, so .NET would let the captures of many bubbles pile up.
                 layers.Clear();
@@ -291,14 +300,15 @@ public static class LiveGlass {
             EnumWindows((h, l) => {
                 if (!IsWindowVisible(h) || IsIconic(h)) return true;
                 RECT r;
+                uint pid, a;
+                GetWindowThreadProcessId(h, out pid);
+                if (pid == FennPid) { LookFenn(h); return true; }
                 if (!Bounds(h, out r) || r.L >= X + W || r.R <= X || r.T >= Y + H || r.B <= Y) return true;
                 int v, ex = GetWindowLong(h, -20);
                 if (DwmGetWindowAttribute(h, 14, out v, 4) == 0 && v != 0) return true;  // cloaked: another desktop, a sleeping Store app
                 // Click-through or see-through overlays. NVIDIA's covers the whole screen all the time.
                 if ((ex & 0x20) != 0 || ((ex & 0x00080000) != 0 && (ex & 0x08000088) != 0)) return true;
-                uint pid, a;
-                GetWindowThreadProcessId(h, out pid);
-                if (pid == me || pid == FennPid) return true;
+                if (pid == me) return true;
                 if (GetWindowDisplayAffinity(h, out a) && a != 0) return true;            // asks not to be captured
                 var c = new StringBuilder(64);
                 GetClassName(h, c, 64);
@@ -331,6 +341,69 @@ public static class LiveGlass {
             dirty = true;
         }
 
+        // Fenn's panel and its background are two see-through windows over the apps.
+        void LookFenn(IntPtr h) {
+            RECT r;
+            if (fenn.Count >= 3 || fenn.Exists(l => l.Hwnd == h) || refused.ContainsKey(h)) return;
+            if (!Bounds(h, out r) || r.L > X || r.T > Y || r.R < X + W || r.B <= Y) return;  // its small helper windows
+            try { fenn.Add(new Layer(h, () => { dirty = true; Wake.Set(); })); } catch { refused[h] = long.MaxValue; }
+        }
+
+        /// Blends Fenn's panel over the picture while it is open. Its small pill always sits
+        /// right under the bubble: that one is left out.
+        void AddFenn(byte[] px, int pw, int rows) {
+            bool any = false;
+            foreach (var l in fenn) {
+                if (l.Fresh) {
+                    l.Fresh = false;
+                    lock (Gpu.Lock) {
+                        RECT r;
+                        if (l.Tex == IntPtr.Zero || !Bounds(l.Hwnd, out r)) continue;
+                        if (readFenn == IntPtr.Zero) readFenn = Gpu.Texture(W, H, 1, 3, 0, 0x20000, 0);
+                        if (l.Px == null) l.Px = new byte[W * H * 4]; else Array.Clear(l.Px, 0, l.Px.Length);
+                        int h = Math.Min(H, Math.Min(r.T + l.H, r.B) - Y), w = Math.Min(W, r.L + l.W - X);
+                        if (h <= 0 || w <= 0) continue;
+                        Gpu.Copy(readFenn, 0, 0, l.Tex, new BOX { L = (uint)(X - r.L), T = (uint)(Y - r.T), R = (uint)(X - r.L + w), B = (uint)(Y - r.T + h), Back = 1 });
+                        MAPPED m;
+                        Gpu.Map(readFenn, out m);
+                        for (int y = 0; y < h; y++) Marshal.Copy(new IntPtr(m.Data.ToInt64() + y * m.RowPitch), l.Px, y * W * 4, w * 4);
+                        Gpu.Unmap(readFenn);
+                    }
+                    // Wider than half of what is behind the bubble: not the pill.
+                    l.Open = false;
+                    for (int y = 4; y < H && !l.Open; y += 6) {
+                        int wide = 0;
+                        for (int x = 0; x < W; x += 6) if (l.Px[(y * W + x) * 4 + 3] > 60) wide += 6;
+                        l.Open = wide > W / 2;
+                    }
+                }
+                any |= l.Open;
+            }
+            // Comes and goes softly.
+            long now = Clock.ElapsedMilliseconds;
+            double step = Math.Min(50, now - openAt) / 140.0;
+            openAt = now;
+            open = any ? Math.Min(1, open + step) : Math.Max(0, open - step);
+            if (open > 0 && open < 1) late = true;
+            if (open <= 0) return;
+            int f = (int)(open * 256);
+            for (int n = fenn.Count - 1; n >= 0; n--) {   // the lowest one first
+                var src = fenn[n].Px;
+                if (src == null) continue;
+                for (int y = 0; y < rows; y++) {
+                    int s = y * W * 4, d = ((y + Pad) * pw + Pad) * 4;
+                    for (int x = 0; x < W; x++, s += 4, d += 4) {
+                        int a = src[s + 3];
+                        if (a == 0) continue;
+                        int k = 255 - ((a * f) >> 8);
+                        px[d] = (byte)Math.Min(255, ((src[s] * f) >> 8) + px[d] * k / 255);
+                        px[d + 1] = (byte)Math.Min(255, ((src[s + 1] * f) >> 8) + px[d + 1] * k / 255);
+                        px[d + 2] = (byte)Math.Min(255, ((src[s + 2] * f) >> 8) + px[d + 2] * k / 255);
+                    }
+                }
+            }
+        }
+
         void Compose() {
             int w = W, h = Math.Max(1, Math.Min(H, Need)), pw = w + Pad * 2, ph = H + Pad * 2;
             turn = (turn + 1) % ring.Length;
@@ -356,6 +429,7 @@ public static class LiveGlass {
                 Gpu.Unmap(read);
             }
             if (Empty(px, pw, h)) { late = true; return; }
+            AddFenn(px, pw, h);
             Extend(px, w, h, Pad);
             if (!Stopped) Picture(px, pw, h + (h == H ? Pad * 2 : Pad));
         }
