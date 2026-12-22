@@ -4,7 +4,7 @@
 sampler2D Back : register(s0);
 float2 Size    : register(c0);   // of the glass, in DIPs
 float4 Shape   : register(c1);   // corner radius, rim width, glass thickness, extra height above the top edge (notch)
-float4 Side    : register(c2);   // x: inset of the glass left and right (the notch's ears)
+float4 Side    : register(c2);   // inset of the glass left and right (the notch's ears), how much the corners ease in (0 to 0.6)
 float4 Optics  : register(c3);   // refractive index, its spread over red..blue, highlight strength, saturation
 float4 Tint    : register(c4);   // colour
 float TintAmount : register(c5);
@@ -31,11 +31,19 @@ float4 main(float2 uv : TEXCOORD) : COLOR {
     float2 c = p - float2(Size.x / 2, (Size.y - up) / 2);
     float r = min(Shape.x, min(half_.x, half_.y));
     float d = Edge(c, half_, r);
-    // Which way is out: the slope of the distance. A little rounder than the outline,
-    // so the corners bend smoothly instead of along a crease.
-    float rr = min(max(r, Shape.y), min(half_.x, half_.y));
-    float2 q = abs(c) - half_ + rr;
-    float2 dir = q.x > 0 && q.y > 0 ? normalize(q + 0.0001) : (q.x > q.y ? float2(1, 0) : float2(0, 1));
+    // The corners ease in and out of the straight sides (Bubble.Corner), which takes a sliver
+    // off the circle where it would start. Fitted to that curve, to 0.02 of a pixel.
+    float ease = Side.y;
+    float2 in_ = half_ - abs(c);
+    float along = abs(in_.x - in_.y) / r - (1.02 - 0.27 * ease);
+    along /= along < 0 ? 0.2 + 0.33 * ease : 0.25 + 0.38 * ease;
+    float hump = saturate(1 - along * along);
+    if (in_.x < r * 1.6 && in_.y < r * 1.6) d += r * 0.0347 * ease * ease * hump * hump * hump;
+    // Which way is out. It turns as gradually as the outline does, over the whole curve, so
+    // light bends smoothly around the corner and not along a crease.
+    float reach = min(max((1 + ease) * r, Shape.y), min(half_.x, half_.y));
+    float2 q = abs(c) - half_ + reach;
+    float2 dir = q.x > 0 && q.y > 0 ? normalize(pow(max(q, 0) / reach, 1 + 2.4 * ease) + 0.00001) : (q.x > q.y ? float2(1, 0) : float2(0, 1));
     dir *= float2(c.x < 0 ? -1 : 1, c.y < 0 ? -1 : 1);
 
     // The rim's cross-section is a squircle: h = (1 - (1 - t)^4)^(1/4).

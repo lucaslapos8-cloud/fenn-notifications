@@ -73,6 +73,7 @@ take calls, and keep a messages-style history in the island.
   and catches the light, and the tint adapts to how bright it is there. On
   Windows 11, Glass and Tinted are live: they move with what is behind them.
   **Solid** is true black in the dark theme, for OLED screens.
+  Its corners are continuous curves like Apple's, not plain circle arcs.
   The bubble follows Fenn's notch settings (position, monitor, shape, auto-hide).
 - Stays quiet over full-screen games, videos and presentations (optional).
 - Notifications you dismiss in Windows disappear here too.

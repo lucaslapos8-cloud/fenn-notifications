@@ -466,7 +466,7 @@ public class Bubble : Window {
     readonly Border card, closeBtn, sendBtn, replyBox;
     readonly Grid glassHost, softHost, inner, content, mainArea, compact, actionsRow, tintLayers;
     readonly Canvas backCanvas, shadeHost;
-    readonly System.Windows.Shapes.Path shade, shadeRim;
+    readonly System.Windows.Shapes.Path shade;
     readonly Effect cardShadow;
     readonly Image backdrop;
     readonly Border tintBase, tintColor, sheen;
@@ -749,32 +749,59 @@ public class Bubble : Window {
     readonly System.Windows.Shapes.Path rimPath = new System.Windows.Shapes.Path {
         StrokeThickness = 2, IsHitTestVisible = false, Visibility = Visibility.Collapsed };
 
+    // Corners like Apple's: the curve eases in from the straight side and out again
+    // instead of jumping to a circle, so it starts earlier (up to 1.6 radiuses from the
+    // corner). It needs that room: a pill has none and stays a plain half circle, like
+    // Fenn's, and the corners turn into this shape as the bubble grows.
+    static double Smoothing(double r, double room) { return r <= 0 ? 0 : Math.Max(0, Math.Min(0.6, room / r - 1)); }
+
+    /// The next corner of an outline: `c` is where the two sides would meet, `u` the way
+    /// towards it and `v` the way on, clockwise. Two Bezier curves with an arc between.
+    static void Corner(StreamGeometryContext g, Point c, Vector u, Vector v, double r, double smooth, bool move) {
+        double p = (1 + smooth) * r, turn = Math.PI / 2 * (1 - smooth), side = Math.Sin(turn / 2) * r * Math.Sqrt(2);
+        double q = r * Math.Tan((Math.PI / 2 - turn) / 4), lean = Math.PI / 4 * smooth, x = q * Math.Cos(lean), y = x * Math.Tan(lean);
+        double b = (p - side - x - y) / 3, near = p - 3 * b, tip = near - x;
+        if (move) g.BeginFigure(c - u * p, true, true); else g.LineTo(c - u * p, true, true);
+        if (smooth > 0.001) g.BezierTo(c - u * (p - 2 * b), c - u * near, c - u * tip + v * y, true, true);
+        g.ArcTo(c - u * y + v * tip, new Size(r, r), 0, false, SweepDirection.Clockwise, true, true);
+        if (smooth > 0.001) g.BezierTo(c + v * near, c + v * (p - 2 * b), c + v * p, true, true);
+    }
+
+    static double NotchRadius(double h) { return Math.Max(0, Math.Min((h - Ear) / 2 + 4, 26)); }
+    static double NotchSmoothing(double w, double h) {
+        // At rest it matches Fenn's own notch.
+        return Smoothing(NotchRadius(h), Math.Min(w / 2 - Ear, h - Ear)) * Math.Max(0, Math.Min(1, (h - PillH) / 24));
+    }
+
     /// Outline of the notch: hangs from the top edge, ears at the top, rounded bottom.
-    static Geometry NotchGeometry(double w, double h, double e, double rb, bool closed) {
-        rb = Math.Max(0, Math.Min(rb, Math.Min((w - 2 * e) / 2, h - e)));
+    static Geometry NotchGeometry(double w, double h) {
+        const double e = Ear;
+        double r = Math.Max(0, Math.Min(NotchRadius(h), Math.Min(w / 2 - e, h - e))), k = NotchSmoothing(w, h);
         var g = new StreamGeometry();
         using (var c = g.Open()) {
-            if (closed) {
-                c.BeginFigure(new Point(0, 0), true, true);
-                c.LineTo(new Point(w, 0), true, false);
-                c.ArcTo(new Point(w - e, e), new Size(e, e), 0, false, SweepDirection.Counterclockwise, true, false);
-                c.LineTo(new Point(w - e, h - rb), true, false);
-                c.ArcTo(new Point(w - e - rb, h), new Size(rb, rb), 0, false, SweepDirection.Clockwise, true, false);
-                c.LineTo(new Point(e + rb, h), true, false);
-                c.ArcTo(new Point(e, h - rb), new Size(rb, rb), 0, false, SweepDirection.Clockwise, true, false);
-                c.LineTo(new Point(e, e), true, false);
-                c.ArcTo(new Point(0, 0), new Size(e, e), 0, false, SweepDirection.Counterclockwise, true, false);
-            } else {
-                // The rim: the same outline without the top edge (it meets the screen edge).
-                c.BeginFigure(new Point(0, 0), false, false);
-                c.ArcTo(new Point(e, e), new Size(e, e), 0, false, SweepDirection.Clockwise, true, false);
-                c.LineTo(new Point(e, h - rb), true, false);
-                c.ArcTo(new Point(e + rb, h), new Size(rb, rb), 0, false, SweepDirection.Counterclockwise, true, false);
-                c.LineTo(new Point(w - e - rb, h), true, false);
-                c.ArcTo(new Point(w - e, h - rb), new Size(rb, rb), 0, false, SweepDirection.Counterclockwise, true, false);
-                c.LineTo(new Point(w - e, e), true, false);
-                c.ArcTo(new Point(w, 0), new Size(e, e), 0, false, SweepDirection.Clockwise, true, false);
-            }
+            c.BeginFigure(new Point(0, 0), true, true);
+            c.LineTo(new Point(w, 0), false, false);  // it meets the screen edge there: no rim
+            c.ArcTo(new Point(w - e, e), new Size(e, e), 0, false, SweepDirection.Counterclockwise, true, true);
+            Corner(c, new Point(w - e, h), new Vector(0, 1), new Vector(-1, 0), r, k, false);
+            Corner(c, new Point(e, h), new Vector(-1, 0), new Vector(0, -1), r, k, false);
+            c.LineTo(new Point(e, e), true, true);
+            c.ArcTo(new Point(0, 0), new Size(e, e), 0, false, SweepDirection.Counterclockwise, true, true);
+        }
+        g.Freeze();
+        return g;
+    }
+
+    static double CardRadius(double h) { return Math.Max(0, Math.Min(h / 2, 26)); }
+    static double CardSmoothing(double w, double h) { return Smoothing(CardRadius(h), Math.Min(w, h) / 2); }
+
+    static Geometry CardGeometry(double w, double h) {
+        double r = Math.Min(CardRadius(h), w / 2), k = CardSmoothing(w, h);
+        var g = new StreamGeometry();
+        using (var c = g.Open()) {
+            Corner(c, new Point(w, 0), new Vector(1, 0), new Vector(0, 1), r, k, true);
+            Corner(c, new Point(w, h), new Vector(0, 1), new Vector(-1, 0), r, k, false);
+            Corner(c, new Point(0, h), new Vector(-1, 0), new Vector(0, -1), r, k, false);
+            Corner(c, new Point(0, 0), new Vector(0, -1), new Vector(1, 0), r, k, false);
         }
         g.Freeze();
         return g;
@@ -787,32 +814,12 @@ public class Bubble : Window {
         string pl = FennLayout.Placement;
         card.HorizontalAlignment = pl == "left" ? HorizontalAlignment.Left : pl == "right" ? HorizontalAlignment.Right : HorizontalAlignment.Center;
         Left = pl == "left" ? pill.Left - Pad - EarW : pl == "right" ? pill.Right + Pad + EarW - Width : pill.Left + pill.Width / 2 - Width / 2;
-        content.Margin = compact.Margin = new Thickness(EarW, 0, 0, 0);
+        double line = FennLayout.Notch || glassOn ? 0 : 1;
+        content.Margin = compact.Margin = new Thickness(EarW + line, line, 0, 0);
         Top = pill.Top;
     }
 
     double CardLeft() { return LeftFor(card.ActualWidth); }
-
-    /// A rectangle with its own radius for the top and the bottom corners
-    /// (a notch hangs from the screen edge: square on top).
-    static Geometry RoundRect(double w, double h, double rt, double rb) {
-        rt = Math.Max(0, Math.Min(rt, Math.Min(w, h) / 2));
-        rb = Math.Max(0, Math.Min(rb, Math.Min(w, h) / 2));
-        var g = new StreamGeometry();
-        using (var c = g.Open()) {
-            c.BeginFigure(new Point(rt, 0), true, true);
-            c.LineTo(new Point(w - rt, 0), true, false);
-            if (rt > 0) c.ArcTo(new Point(w, rt), new Size(rt, rt), 0, false, SweepDirection.Clockwise, true, false);
-            c.LineTo(new Point(w, h - rb), true, false);
-            if (rb > 0) c.ArcTo(new Point(w - rb, h), new Size(rb, rb), 0, false, SweepDirection.Clockwise, true, false);
-            c.LineTo(new Point(rb, h), true, false);
-            if (rb > 0) c.ArcTo(new Point(0, h - rb), new Size(rb, rb), 0, false, SweepDirection.Clockwise, true, false);
-            c.LineTo(new Point(0, rt), true, false);
-            if (rt > 0) c.ArcTo(new Point(rt, 0), new Size(rt, rt), 0, false, SweepDirection.Clockwise, true, false);
-        }
-        g.Freeze();
-        return g;
-    }
 
     public Bubble() {
         WindowStyle = WindowStyle.None;
@@ -833,7 +840,7 @@ public class Bubble : Window {
             Width = PillW, Height = PillH,
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Top,
-            BorderThickness = new Thickness(1),
+            BorderThickness = new Thickness(0),
             Background = Brushes.Transparent,
             SnapsToDevicePixels = true,
             Effect = new DropShadowEffect { BlurRadius = 26, ShadowDepth = 5, Direction = 270, Opacity = 0.45, Color = Colors.Black },
@@ -846,12 +853,7 @@ public class Bubble : Window {
         shadeHost = new Canvas { IsHitTestVisible = false, Visibility = Visibility.Collapsed, RenderTransform = slide };
         shadeHost.Children.Add(shade);
         cardShadow = card.Effect;
-        // The card's border is see-through too: the shadow used to tone it down.
-        shadeRim = new System.Windows.Shapes.Path { Stroke = B(0x73, 0, 0, 0), StrokeThickness = 1, IsHitTestVisible = false,
-            HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top,
-            Visibility = Visibility.Collapsed, RenderTransform = slide };
         root.Children.Add(shadeHost);
-        root.Children.Add(shadeRim);
         root.Children.Add(card);
         Content = root;
 
@@ -1148,23 +1150,18 @@ public class Bubble : Window {
     }
 
     void Reshape() {
-        double r = Math.Min(card.ActualHeight / 2, 26);
-        double w = card.ActualWidth, h = card.ActualHeight, line = FennLayout.Notch || glassOn ? 0 : 1;
-        card.BorderThickness = new Thickness(line);
-        rimPath.Visibility = FennLayout.Notch && !glassOn ? Visibility.Visible : Visibility.Collapsed;
-        if (FennLayout.Notch) {
-            // Fenn's "Notch" shape hangs from the top edge, flaring into it with
-            // ears; the card draws its own outline and rim instead of a border.
-            card.CornerRadius = new CornerRadius(0);
-            double rb = Math.Min((h - Ear) / 2 + 4, 26);
-            inner.Clip = NotchGeometry(w, h, Ear, rb, true);
-            rimPath.Data = NotchGeometry(w, h, Ear, rb, false);
-            rimPath.Stroke = card.BorderBrush;
-            if (glassOn) glass.Shape(w, h, rb, Ear);
-        } else {
-            card.CornerRadius = new CornerRadius(r);
-            inner.Clip = RoundRect(Math.Max(0, w - 2 * line), Math.Max(0, h - 2 * line), r - line, r - line);
-            if (glassOn) glass.Shape(w, h, r, 0);
+        double w = card.ActualWidth, h = card.ActualHeight;
+        if (w <= 0 || h <= 0) return;
+        // The card draws its own outline (a Border's corners are plain circles). Fenn's "Notch"
+        // shape hangs from the top edge, flaring into it with ears.
+        var outline = FennLayout.Notch ? NotchGeometry(w, h) : CardGeometry(w, h);
+        inner.Clip = outline;
+        rimPath.Data = outline;
+        rimPath.Stroke = card.BorderBrush;
+        rimPath.Visibility = glassOn ? Visibility.Collapsed : Visibility.Visible;  // the glass draws its own light
+        if (glassOn) {
+            if (FennLayout.Notch) glass.Shape(w, h, NotchRadius(h), NotchSmoothing(w, h), Ear);
+            else glass.Shape(w, h, CardRadius(h), CardSmoothing(w, h), 0);
         }
         // Keep the blurred snapshot lined up with the real desktop behind the card.
         // The snapshot carries a border of repeated edge pixels (padX/padY) so
@@ -1175,8 +1172,8 @@ public class Bubble : Window {
             softX.SetValue(SoftEffect.StepProperty, new Point(GlassBlur / 3 / backdrop.Width, 0));
             softY.SetValue(SoftEffect.StepProperty, new Point(0, GlassBlur / 3 / backdrop.Height));
         }
-        Canvas.SetLeft(softHost, -CardLeft() - line - padX);
-        Canvas.SetTop(softHost, -line - padY);
+        Canvas.SetLeft(softHost, -CardLeft() - padX);
+        Canvas.SetTop(softHost, -padY);
         if (live) ShapeShade();
     }
 
@@ -1317,7 +1314,7 @@ public class Bubble : Window {
         LiveBlur.Hide();
         backCanvas.BeginAnimation(OpacityProperty, null);
         backCanvas.Opacity = 1;
-        shadeHost.Visibility = shadeRim.Visibility = Visibility.Collapsed;
+        shadeHost.Visibility = Visibility.Collapsed;
         card.Effect = cardShadow;
     }
 
@@ -1346,7 +1343,7 @@ public class Bubble : Window {
         foreach (var z in liveSizes) if (older-- > 0) { w = Math.Min(w, z[1]); h = Math.Min(h, z[2]); }
         if (!FennLayout.Notch) w = Math.Min(w, Width - 2 * Pad);
         double dpi = FennLayout.Scale(), left = LeftFor(w), top = lastY;
-        double r = Math.Min(h / 2, 26), inset = 0.5;
+        double r = Math.Min(h / 2, 26), inset = 0.35;  // its corners are plain circles, up to a third of a pixel wider than ours
         if (FennLayout.Notch) {
             // Hangs from the edge: the top corners are above the window. The ears keep only the tint.
             r = Math.Min((h - Ear) / 2 + 4, 26);
@@ -1365,13 +1362,10 @@ public class Bubble : Window {
 
     void ShapeShade() {
         // At XL the closing bounce is wider than the window has room for: WPF cuts the card there.
-        double w = FennLayout.Notch ? card.ActualWidth : Math.Min(card.ActualWidth, Width - 2 * Pad), h = card.ActualHeight, r = Math.Min(h / 2, 26);
-        var outline = FennLayout.Notch ? NotchGeometry(w, h, Ear, Math.Min((h - Ear) / 2 + 4, 26), true) : RoundRect(w, h, r, r);
+        double w = FennLayout.Notch ? card.ActualWidth : Math.Min(card.ActualWidth, Width - 2 * Pad), h = card.ActualHeight;
+        var outline = FennLayout.Notch ? NotchGeometry(w, h) : CardGeometry(w, h);
         shade.Data = outline;
         Canvas.SetLeft(shade, LeftFor(w));
-        shadeRim.Visibility = FennLayout.Notch ? Visibility.Collapsed : Visibility.Visible;
-        shadeRim.Data = RoundRect(Math.Max(0, w - 1), Math.Max(0, h - 1), r - 0.5, r - 0.5);
-        shadeRim.Margin = new Thickness(LeftFor(w) + 0.5, 0.5, 0, 0);
         var hole = outline.Clone();
         hole.Transform = new TranslateTransform(LeftFor(w), 0);
         shadeHost.Clip = new CombinedGeometry(GeometryCombineMode.Exclude, new RectangleGeometry(new Rect(0, -200, Width, Height + 400)), hole);
@@ -1867,11 +1861,11 @@ public class GlassEffect : ShaderEffect {
     public void Colour(Point4D c) { SetValue(TintProperty, c); }
 
     /// A bigger bubble is a thicker piece of glass: a wider rim that bends more.
-    public void Shape(double w, double h, double r, double ears) {
+    public void Shape(double w, double h, double r, double smooth, double ears) {
         double rim = Math.Max(9, Math.Min(22, h * 0.24));
         SetValue(SizeProperty, new Point(w, h));
         SetValue(ShapeProperty, new Point4D(r, rim, rim * 3.6, ears > 0 ? 60 : 0));
-        SetValue(SideProperty, new Point4D(ears, 0, 0, 0));
+        SetValue(SideProperty, new Point4D(ears, smooth, 0, 0));
     }
 }
 
