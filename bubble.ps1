@@ -1044,7 +1044,7 @@ public class Bubble : Window {
         mainArea.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         content.Children.Add(mainArea);
 
-        face = new Grid { Width = Photo, Height = Photo, Margin = new Thickness(Beside, 0, 0, 0), HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center };
+        face = new Grid { Width = Photo, Height = Photo, Margin = new Thickness(Beside, Beside, 0, 0), HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top };
         avatar = new Ellipse();
         initial = new TextBlock { FontSize = 17, FontWeight = FontWeights.SemiBold, Foreground = Brushes.White,
                                   HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
@@ -2139,11 +2139,9 @@ public class Bubble : Window {
         content.LayoutTransform = new ScaleTransform(s, s);
         UpdateLayout();  // a changed text only reaches the measurements above it here
         content.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
-        if (bodyText.DesiredSize.Height > 33 != (face.VerticalAlignment == VerticalAlignment.Top)) {
-            bool tall = bodyText.DesiredSize.Height > 33;  // a long message: the photo stays at its top
-            face.VerticalAlignment = tall ? VerticalAlignment.Top : VerticalAlignment.Center;
-            face.Margin = new Thickness(Beside, tall ? Beside : 0, 0, 0);
-        }
+        // The photo sits in the middle of the closed message, and stays right there when it opens.
+        double closed = Math.Max(Tall, 28 + 16 + Math.Min(bodyText.DesiredSize.Height, 32));
+        face.Margin = new Thickness(Beside, (closed - Photo) / 2, 0, 0);
         return new Size(Math.Round(Wide * s) + 2 * EarW, Math.Ceiling(content.DesiredSize.Height));
     }
 
