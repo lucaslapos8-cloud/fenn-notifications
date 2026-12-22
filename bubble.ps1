@@ -22,6 +22,7 @@
 # ncclick|id|<ok|miss|reason>, qswitch|id|<ok|miss|reason>
 
 $ErrorActionPreference = 'Stop'
+$here = Split-Path -Parent $MyInvocation.MyCommand.Path
 Add-Type -ReferencedAssemblies PresentationFramework, PresentationCore, WindowsBase, System.Xaml, System.Drawing, UIAutomationClient, UIAutomationTypes -TypeDefinition @'
 using System;
 using System.IO;
@@ -463,7 +464,9 @@ public class Bubble : Window {
 
     readonly Border card, closeBtn, sendBtn, replyBox;
     readonly Grid inner, content, mainArea, compact, actionsRow, tintLayers;
-    readonly Canvas backCanvas;
+    readonly Canvas backCanvas, shadeHost;
+    readonly System.Windows.Shapes.Path shade, shadeRim;
+    readonly Effect cardShadow;
     readonly Image backdrop;
     readonly Border tintBase, tintColor, sheen;
     readonly Ellipse avatar, cAvatar, appBadge, cAppBadge;
@@ -787,10 +790,7 @@ public class Bubble : Window {
         Top = pill.Top;
     }
 
-    double CardLeft() {
-        string pl = FennLayout.Placement;
-        return pl == "left" ? Pad : pl == "right" ? Width - Pad - card.ActualWidth : (Width - card.ActualWidth) / 2;
-    }
+    double CardLeft() { return LeftFor(card.ActualWidth); }
 
     /// A rectangle with its own radius for the top and the bottom corners
     /// (a notch hangs from the screen edge: square on top).
@@ -839,6 +839,18 @@ public class Bubble : Window {
             Margin = new Thickness(Pad, 0, Pad, 0),
             RenderTransform = slide,
         };
+        // With the live blur the card is see-through, and a shadow cast by the card
+        // itself would darken it from inside: this one is drawn only around it.
+        shade = new System.Windows.Shapes.Path { Fill = Brushes.Black, Effect = card.Effect };
+        shadeHost = new Canvas { IsHitTestVisible = false, Visibility = Visibility.Collapsed, RenderTransform = slide };
+        shadeHost.Children.Add(shade);
+        cardShadow = card.Effect;
+        // The card's border is see-through too: the shadow used to tone it down.
+        shadeRim = new System.Windows.Shapes.Path { Stroke = B(0x73, 0, 0, 0), StrokeThickness = 1, IsHitTestVisible = false,
+            HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top,
+            Visibility = Visibility.Collapsed, RenderTransform = slide };
+        root.Children.Add(shadeHost);
+        root.Children.Add(shadeRim);
         root.Children.Add(card);
         Content = root;
 
@@ -1152,9 +1164,102 @@ public class Bubble : Window {
         backdrop.Height = Height + padY * 2;
         Canvas.SetLeft(backdrop, -CardLeft() - (FennLayout.Notch ? 0 : 1) - padX);
         Canvas.SetTop(backdrop, -(FennLayout.Notch ? 0 : 1) - padY);
+        if (live) ShapeShade();
     }
 
     double padX, padY;
+
+    // ---- the live blur (Tinted on Windows 11): see liveblur.cs. The photographed
+    // blur is still what the bubble opens with; it fades out over the live one
+    // once the bubble has grown, so nothing blinks, and simply stays when there is none.
+    bool live, liveSettled;
+    DateTime liveMoved;
+    readonly System.Collections.Generic.Queue<double[]> liveSizes = new System.Collections.Generic.Queue<double[]>();
+
+    const int LiveTrail = 60;  // ms
+
+    void LiveStart() {
+        LiveStop();
+        if (style != "tinted" || !LiveBlur.Usable()) return;
+        double dpi = FennLayout.Scale();
+        if (!LiveBlur.Show(hwnd, (int)Math.Round(Left * dpi), (int)Math.Round(Top * dpi),
+                           (int)Math.Round(Width * dpi), (int)Math.Round(Height * dpi))) return;
+        live = true;
+        liveSettled = false;
+        liveMoved = DateTime.UtcNow;
+        liveSizes.Clear();
+        card.Effect = null;
+        shadeHost.Visibility = Visibility.Visible;
+        Reshape();
+        CompositionTarget.Rendering += LiveFrame;
+    }
+
+    void LiveStop() {
+        if (!live) return;
+        live = false;
+        CompositionTarget.Rendering -= LiveFrame;
+        LiveBlur.Hide();
+        backCanvas.BeginAnimation(OpacityProperty, null);
+        backCanvas.Opacity = 1;
+        shadeHost.Visibility = shadeRim.Visibility = Visibility.Collapsed;
+        card.Effect = cardShadow;
+    }
+
+    void LiveFrame(object sender, EventArgs e) {
+        // Two windows are never drawn at exactly the same moment, and the bubble can be a
+        // few frames behind. So the blur takes the smallest size of the last moments: it
+        // can't stick out of the card, and only trails it by a sliver while it moves.
+        var now = DateTime.UtcNow;
+        double w = Math.Min(card.ActualWidth, card.Width), h = Math.Min(card.ActualHeight, card.Height);
+        double lastW = w, lastH = h;
+        foreach (var z in liveSizes) { lastW = z[1]; lastH = z[2]; }
+        if (Math.Abs(lastW - w) > 0.05 || Math.Abs(lastH - h) > 0.05 || liveSizes.Count == 0) liveMoved = now;
+        double lastY = slide.Y;
+        foreach (var z in liveSizes) lastY = z[3];
+        liveSizes.Enqueue(new[] { (double)now.Ticks, w, h, slide.Y });
+        while (liveSizes.Count > 1 && now.Ticks - liveSizes.Peek()[0] > LiveTrail * TimeSpan.TicksPerMillisecond) liveSizes.Dequeue();
+        if (!liveSettled) {
+            // Still growing: the photographed blur is shown.
+            if (slide.Y != 0 || (now - liveMoved).TotalMilliseconds < 100) return;
+            liveSettled = true;
+            Fade(backCanvas, 0, 200, 40);
+        }
+        // The newest size isn't on screen yet: one frame back is what the bubble shows now.
+        w = lastW; h = lastH;
+        int older = liveSizes.Count - 1;
+        foreach (var z in liveSizes) if (older-- > 0) { w = Math.Min(w, z[1]); h = Math.Min(h, z[2]); }
+        if (!FennLayout.Notch) w = Math.Min(w, Width - 2 * Pad);
+        double dpi = FennLayout.Scale(), left = LeftFor(w), top = lastY;
+        double r = Math.Min(h / 2, 26), inset = 0.5;
+        if (FennLayout.Notch) {
+            // Hangs from the edge: the top corners are above the window. The ears keep only the tint.
+            r = Math.Min((h - Ear) / 2 + 4, 26);
+            left += Ear; w -= 2 * Ear; top -= 40; h += 40; inset = 0;
+        }
+        if (!LiveBlur.Shape(hwnd, (left + inset) * dpi, (top + inset) * dpi, (w - 2 * inset) * dpi, (h - 2 * inset) * dpi, (r - inset) * dpi, Opacity)) {
+            LiveStop();
+            return;
+        }
+    }
+
+    double LeftFor(double w) {
+        string pl = FennLayout.Placement;
+        return pl == "left" ? Pad : pl == "right" ? Width - Pad - w : (Width - w) / 2;
+    }
+
+    void ShapeShade() {
+        // At XL the closing bounce is wider than the window has room for: WPF cuts the card there.
+        double w = FennLayout.Notch ? card.ActualWidth : Math.Min(card.ActualWidth, Width - 2 * Pad), h = card.ActualHeight, r = Math.Min(h / 2, 26);
+        var outline = FennLayout.Notch ? NotchGeometry(w, h, Ear, Math.Min((h - Ear) / 2 + 4, 26), true) : RoundRect(w, h, r, r);
+        shade.Data = outline;
+        Canvas.SetLeft(shade, LeftFor(w));
+        shadeRim.Visibility = FennLayout.Notch ? Visibility.Collapsed : Visibility.Visible;
+        shadeRim.Data = RoundRect(Math.Max(0, w - 1), Math.Max(0, h - 1), r - 0.5, r - 0.5);
+        shadeRim.Margin = new Thickness(LeftFor(w) + 0.5, 0.5, 0, 0);
+        var hole = outline.Clone();
+        hole.Transform = new TranslateTransform(LeftFor(w), 0);
+        shadeHost.Clip = new CombinedGeometry(GeometryCombineMode.Exclude, new RectangleGeometry(new Rect(0, -200, Width, Height + 400)), hole);
+    }
 
     void CaptureBackdrop() {
         if (style == "solid") return;
@@ -1311,6 +1416,7 @@ public class Bubble : Window {
         FennWatch.Ensure();
         if (!IsVisible) Show();
         KeepOnTop();
+        LiveStart();
         HookMouse(true);
         var t = Target();
         if (FennLayout.AutoHide) {
@@ -1431,6 +1537,7 @@ public class Bubble : Window {
                 if (!collapsing) return;
                 collapsing = false; expanded = false; hoverOpen = false;
                 HookMouse(false);
+                LiveStop();
                 Hide();
                 slide.BeginAnimation(TranslateTransform.YProperty, null);
                 slide.Y = 0;
@@ -1453,6 +1560,7 @@ public class Bubble : Window {
                 if (!collapsing) return;
                 collapsing = false; expanded = false; hoverOpen = false;
                 HookMouse(false);
+                LiveStop();
                 Hide();
                 Say("hidden|" + current);
             };
@@ -1499,6 +1607,7 @@ public class Bubble : Window {
                     style = f[1] == "glass" || f[1] == "tinted" ? f[1] : "solid";
                     int sz; if (int.TryParse(f[2], out sz)) size = Math.Max(0, Math.Min(4, sz));
                     int tl; if (f.Length >= 4 && int.TryParse(f[3], out tl)) tint = Math.Max(0, Math.Min(3, tl));
+                    if (style != "tinted") LiveStop();
                     ApplyTheme();
                 }
                 break;
@@ -1585,6 +1694,82 @@ public class Bubble : Window {
         app.Startup += (s, e) => Say("ready");
         app.Run();
     }
+}
+
+// Compiles liveblur.cs in the background and calls it. It is a separate file so
+// that a PC where it can't be compiled or run still gets the whole bubble.
+public static class LiveBlur {
+    static volatile Type type;
+    static Action<IntPtr, int, int, int, int> show;
+    static Action<IntPtr, double, double, double, double, double, double> shape;
+    static Action hide;
+
+    [StructLayout(LayoutKind.Sequential)] struct POWER { public byte Line, Battery, Percent, Saver; public int Life, Full; }
+    [DllImport("kernel32.dll")] static extern bool GetSystemPowerStatus(out POWER p);
+
+    static object Reg(Microsoft.Win32.RegistryKey root, string key, string name) {
+        using (var k = root.OpenSubKey(key)) return k == null ? null : k.GetValue(name);
+    }
+
+    public static void Prepare(string file) {
+        try {
+            int build;
+            int.TryParse(Reg(Microsoft.Win32.Registry.LocalMachine, @"SOFTWARE\Microsoft\Windows NT\CurrentVersion", "CurrentBuild") as string, out build);
+            if (build < 22000 || !File.Exists(file)) return;  // Windows 11's documented way to blur what is behind a window
+        } catch { return; }
+        var t = new Thread(() => {
+            try { Compile(file); } catch (Exception e) { Bubble.Say("debug|live blur: " + e.GetType().Name + " " + e.Message.Replace('\r', ' ').Replace('\n', ' ')); }
+        });
+        t.IsBackground = true;
+        t.Priority = ThreadPriority.BelowNormal;
+        t.Start();
+    }
+
+    static void Compile(string file) {
+        string fw = RuntimeEnvironment.GetRuntimeDirectory();
+        string wm = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "System32", "WinMetadata");
+        var p = new System.CodeDom.Compiler.CompilerParameters { GenerateInMemory = true, CompilerOptions = "/optimize+" };
+        foreach (var r in new[] { "System.dll", "System.Core.dll", "System.Runtime.dll", "System.Runtime.WindowsRuntime.dll", "System.Runtime.InteropServices.WindowsRuntime.dll",
+                                  "System.Numerics.dll", "System.Numerics.Vectors.dll", "System.ObjectModel.dll" })
+            p.ReferencedAssemblies.Add(System.IO.Path.Combine(fw, r));
+        foreach (var r in new[] { "Windows.Foundation.winmd", "Windows.UI.winmd", "Windows.Graphics.winmd", "Windows.System.winmd" })
+            p.ReferencedAssemblies.Add(System.IO.Path.Combine(wm, r));
+        using (var cs = new Microsoft.CSharp.CSharpCodeProvider()) {
+            var res = cs.CompileAssemblyFromFile(p, file);
+            if (res.Errors.HasErrors) throw new Exception(res.Errors[0].ToString());
+            var ty = res.CompiledAssembly.GetType("FennNotify.LiveBlurWindow", true);
+            show = (Action<IntPtr, int, int, int, int>)Delegate.CreateDelegate(typeof(Action<IntPtr, int, int, int, int>), ty, "Show");
+            shape = (Action<IntPtr, double, double, double, double, double, double>)Delegate.CreateDelegate(typeof(Action<IntPtr, double, double, double, double, double, double>), ty, "Shape");
+            hide = (Action)Delegate.CreateDelegate(typeof(Action), ty, "Hide");
+            type = ty;
+        }
+    }
+
+    /// Windows doesn't blur behind windows with transparency effects off, in energy
+    /// saver or over Remote Desktop: the photographed blur stays for those.
+    public static bool Usable() {
+        if (type == null) return false;
+        try {
+            if (SystemParameters.IsRemoteSession || SystemParameters.HighContrast) return false;
+            var on = Reg(Microsoft.Win32.Registry.CurrentUser, @"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "EnableTransparency");
+            if (on is int && (int)on == 0) return false;
+            POWER p;
+            return !(GetSystemPowerStatus(out p) && p.Saver == 1);
+        } catch { return false; }
+    }
+
+    static bool Try(Action a) {
+        try { a(); return true; }
+        catch (Exception e) {
+            type = null;  // don't try again: the bubble works without it
+            Bubble.Say("debug|live blur: " + e.GetType().Name + " " + e.Message.Replace('\r', ' ').Replace('\n', ' '));
+            return false;
+        }
+    }
+
+    public static bool Show(IntPtr above, int x, int y, int w, int h) { return Try(() => show(above, x, y, w, h)); }
+    public static bool Shape(IntPtr above, double x, double y, double w, double h, double r, double o) { return Try(() => shape(above, x, y, w, h, r, o)); }
+    public static void Hide() { if (hide != null) Try(() => hide()); }
 }
 
 // Fenn puts its own windows back on top of every other topmost window when
@@ -1858,4 +2043,5 @@ public class Marker : Window {
 }
 }
 '@
+[FennNotify.LiveBlur]::Prepare((Join-Path $here 'liveblur.cs'))
 [FennNotify.Bubble]::Run()

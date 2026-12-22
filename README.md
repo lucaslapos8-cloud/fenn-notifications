@@ -69,6 +69,7 @@ take calls, and keep a messages-style history in the island.
   unmute. Muted apps still go into the history.
 - **Unread marker** in Fenn's clock pill (a dot or a count), or Fenn's own badge.
 - **Looks:** Tinted (four strengths), Glass or Solid, in five sizes (XS to XL).
+  On Windows 11 the blur behind Tinted is live: it moves with what is behind it.
   The bubble follows Fenn's notch settings (position, monitor, shape, auto-hide).
 - Stays quiet over full-screen games, videos and presentations (optional).
 - Notifications you dismiss in Windows disappear here too.
@@ -182,8 +183,10 @@ they have no chat to open).
   the steps above.
 - Apps with notifications switched off in Windows Settings don't reach the
   island. Turn them back on (banners can stay off).
-- Glass looks show a snapshot from when the bubble opened (video behind it
-  doesn't move in the blur).
+- Glass shows a snapshot from when the bubble opened (video behind it doesn't
+  move in the blur). So does Tinted on Windows 10, and on Windows 11 with
+  transparency effects off, in energy saver, over Remote Desktop or with a
+  contrast theme.
 - On mixed-DPI multi-monitor setups the bubble can sit a few pixels off on a
   secondary monitor.
 
@@ -238,6 +241,10 @@ they have no chat to open).
   low-level mouse hook routes clicks on it to the bubble only. It also does the
   notification-center click and the quick switcher (UI Automation, `ncclick`
   and `qswitch` commands).
+- **The live blur** (`liveblur.cs`, compiled on your PC when the bubble starts)
+  is a click-through window right under the bubble, filled by Windows' own
+  compositor (`CreateHostBackdropBrush`). The graphics card blurs what is
+  behind it; nothing is captured. If it can't start, the snapshot stays.
 - **Clicks** go to the app's toast activator (found through its package
   manifest or Start menu shortcut), a protocol link, or a packaged-app launch,
   with the notification's arguments and any reply text. The app's main window
