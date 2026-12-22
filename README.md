@@ -312,6 +312,11 @@ graphics (CC-BY 4.0, © Twitter, Inc. and other contributors), downloaded at run
 
 ## Changelog
 
+**1.5.1**
+- Fixed: with Fenn's **Notch** shape and the Glass look, the bubble's edge ran
+  straight up at the top corners. It curves out into the screen edge now, like
+  Fenn's own notch.
+
 **1.5.0**
 - New: **a macOS-style bubble.** Layout, menus and corners follow Apple's macOS
   notifications: the close button sits on the corner, **Options** opens a glass
