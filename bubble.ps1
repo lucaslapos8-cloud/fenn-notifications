@@ -681,6 +681,9 @@ public class Bubble : Window {
         bool on;
         int kind;
         public double X, Y, W, H, R;
+        public Rect Last;          // where the live blur saw it last
+        readonly Border gloss;
+        bool see;                  // see-through, over the live blur
 
         public Pane(Bubble owner) {
             b = owner;
@@ -691,6 +694,8 @@ public class Bubble : Window {
             Root.Children.Add(body);
             fill = new Border();
             body.Children.Add(fill);
+            gloss = new Border { Visibility = Visibility.Collapsed };
+            body.Children.Add(gloss);
             picture = new System.Windows.Shapes.Rectangle { Fill = brush };
             softHost = new Grid();
             softHost.Children.Add(picture);
@@ -720,11 +725,24 @@ public class Bubble : Window {
             softHost.Effect = on ? softY : null;
             fill.Visibility = rim.Visibility = on ? Visibility.Collapsed : Visibility.Visible;
             bool d = b.dark, tinted = style != "solid";
-            fill.Background = kind == 3 ? (tinted ? (d ? B(0xE8, 0x16, 0x17, 0x1C) : B(0xEC, 0xF3, 0xF3, 0xF6)) : (d ? B(0xFF, 0, 0, 0) : B(0xFF, 0xF7, 0xF7, 0xFA)))
+            fill.Background = kind == 3 ? (tinted ? (d ? B(0xF0, 0x20, 0x22, 0x27) : B(0xEC, 0xF3, 0xF3, 0xF6)) : (d ? B(0xFF, 0, 0, 0) : B(0xFF, 0xF7, 0xF7, 0xFA)))
                 : kind == 0 ? (tinted ? (d ? B(0xD8, 0x14, 0x15, 0x19) : B(0xD8, 0xEC, 0xEC, 0xF0)) : (d ? B(0xFF, 0x0C, 0x0C, 0x0D) : B(0xFF, 0xEA, 0xEA, 0xEE)))
                 : kind == 1 ? (tinted ? (d ? B(0xF2, 0x22, 0x23, 0x28) : B(0xF4, 0xF6, 0xF6, 0xF9)) : (d ? B(0xFF, 0x1C, 0x1C, 0x1E) : B(0xFF, 0xF6, 0xF6, 0xF8)))
                 : (d ? B(0xFF, 0x3A, 0x3A, 0x3D) : B(0xFF, 0xE2, 0xE2, 0xE6));
             rim.Stroke = d ? B(0x2E, 0xFF, 0xFF, 0xFF) : B(0x20, 0, 0, 0);
+            // Tinted: the edges and the older messages are made of what the bubble is made of.
+            bool same = style == "tinted" && (kind == 0 || kind == 3);
+            see = same && b.LiveSeen;
+            if (same) {
+                if (see) {
+                    var tone = ((SolidColorBrush)b.tintBase.Background).Color;
+                    // The bubble's shadow lies on the edges already: half the tint makes them match.
+                    fill.Background = B((byte)(kind == 0 ? tone.A * 0.45 : tone.A), tone.R, tone.G, tone.B);
+                }
+                rim.Stroke = b.card.BorderBrush;
+                gloss.Background = b.sheen.Background;
+            }
+            gloss.Visibility = same ? Visibility.Visible : Visibility.Collapsed;
             // The menu and the close button have more tint than the bubble, so what is written on them is always clear.
             if (on && kind == 1) Tint(d ? new Point4D(0.115, 0.118, 0.13, 0.74) : new Point4D(0.97, 0.97, 0.98, 0.80), TimeSpan.Zero);
             if (on && kind == 2) Tint(d ? new Point4D(0.2, 0.2, 0.22, 0.62) : new Point4D(0.93, 0.93, 0.95, 0.72), TimeSpan.Zero);
@@ -747,6 +765,8 @@ public class Bubble : Window {
             var g = Rounded(w, h, r);
             rim.Data = shade.Data = Content.Clip = g;  // the content too: a highlight has the same corners
             body.Clip = hole == null ? g : new CombinedGeometry(GeometryCombineMode.Exclude, g, hole);
+            // See-through: its shadow is drawn only around it.
+            shade.Clip = see ? new CombinedGeometry(GeometryCombineMode.Exclude, new RectangleGeometry(new Rect(-60, -60, w + 120, h + 120)), g) : null;
             if (!on) return;
             double rr = Math.Min(r, Math.Min(w, h) / 2);
             glass.Shape(w, h, rr, Smoothing(rr, Math.Min(w, h) / 2), 0);
@@ -1349,8 +1369,9 @@ public class Bubble : Window {
             if (glassOn && glassTo.W > 0) p.Tint(glassTo, TimeSpan.Zero);
             p.Layout(Math.Round(x * k) / k, Math.Round(y * k) / k, pw, h, rest ? h / 2 : cornerSize);
             // Out from behind the bubble: small and high up at first, then to its place. No bounce.
-            double from = toH - h - y;
-            var size_ = new ScaleTransform(0.72, 0.72);
+            // (See-through ones over each other would make dark bands: those only come a short way.)
+            double from = LiveSeen ? -26 * s : toH - h - y;
+            var size_ = new ScaleTransform(LiveSeen ? 0.86 : 0.72, LiveSeen ? 0.86 : 0.72);
             var move = new TranslateTransform(0, from);
             var both = new TransformGroup();
             both.Children.Add(size_); both.Children.Add(move);
@@ -1395,7 +1416,7 @@ public class Bubble : Window {
                 var back = new SpringEase(0.3, 1, 0.4, 0);
                 foreach (var pr in new[] { ScaleTransform.ScaleXProperty, ScaleTransform.ScaleYProperty })
                     both.Children[0].BeginAnimation(pr, new DoubleAnimation(0.78, TimeSpan.FromSeconds(0.4)) { EasingFunction = back });
-                both.Children[1].BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(toH - p.H - p.Y, TimeSpan.FromSeconds(0.4)) { EasingFunction = back });
+                both.Children[1].BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(LiveSeen ? -26 * Scales[size] : toH - p.H - p.Y, TimeSpan.FromSeconds(0.4)) { EasingFunction = back });
             }
             FadeAway(p.Root, 150, () => turnNow == stackTurn && !stackOpen);
         }
@@ -1427,7 +1448,8 @@ public class Bubble : Window {
         if (body.DesiredSize.Height > 17) when.Margin = new Thickness(8, 15, 16, 0);  // level with the name
         Grid.SetColumn(when, 2);
         g.Children.Add(when);
-        g.MouseEnter += (s, e) => { g.Background = Overlay(0x0E); OverCard(m); };
+        // At rest it looks like the bubble; under the mouse a little darker. (Black can't get darker: Solid gets lighter.)
+        g.MouseEnter += (s, e) => { g.Background = style == "solid" && dark ? Overlay(0x16) : B(dark ? (byte)0x38 : (byte)0x12, 0, 0, 0); OverCard(m); };
         g.MouseLeave += (s, e) => { g.Background = Brushes.Transparent; onCard = false; cardLeave.Stop(); cardLeave.Start(); };
         g.MouseLeftButtonUp += (s, e) => { e.Handled = true; Say("click|" + m.Id); Collapse(); };
         return g;
@@ -1777,6 +1799,7 @@ public class Bubble : Window {
         Canvas.SetLeft(softHost, -CardLeft() - padX);
         Canvas.SetTop(softHost, -padY);
         if (live) ShapeShade();
+        if (LiveSeen) ClipBelow();
         double s = Scales[size], left = CardLeft();
         // The close button sits on the corner, half outside. At the very top of the screen it moves down to stay whole.
         double cx = left + EarW + 4 * s, cy = Math.Max(5.5 * s, 10 * s + 1.5 - (pill.Top - FennLayout.Work().Top));
@@ -1791,7 +1814,10 @@ public class Bubble : Window {
                 shelf2Pane.Layout(left + EarW + 31 * s, h - 25 * s, sw - 30 * s, 40 * s, cornerSize);
                 hole = outline.Clone();
                 hole.Transform = new TranslateTransform(-EarW - 31 * s, -h + 25 * s);
-                shelf2Pane.Hole(hole);
+                // Without the part under the first edge: see-through on see-through would be darker.
+                var first = Rounded(shelfPane.W, shelfPane.H, shelfPane.R).Clone();
+                first.Transform = new TranslateTransform(-15 * s, -7 * s);
+                shelf2Pane.Hole(new CombinedGeometry(GeometryCombineMode.Union, hole, first));
             }
         }
     }
@@ -1968,7 +1994,19 @@ public class Bubble : Window {
         backCanvas.Opacity = 1;
         shadeHost.Visibility = Visibility.Collapsed;
         card.Effect = cardShadow;
+        liveSettled = false;
+        LookPanes();
+        ClipBelow();
     }
+
+    /// With the live blur the bubble is see-through: what slides out from behind it must not show in it.
+    void ClipBelow() {
+        if (!LiveSeen) { below.Clip = null; return; }
+        var hole = (FennLayout.Notch ? NotchGeometry(card.ActualWidth, card.ActualHeight) : CardGeometry(card.ActualWidth, card.ActualHeight)).Clone();
+        hole.Transform = new TranslateTransform(CardLeft(), 0);
+        below.Clip = new CombinedGeometry(GeometryCombineMode.Exclude, new RectangleGeometry(new Rect(-50, -300, Width + 100, Height + 600)), hole);
+    }
+    bool LiveSeen { get { return live && liveSettled; } }
 
     void LiveFrame(object sender, EventArgs e) {
         // Two windows are never drawn at exactly the same moment, and the bubble can be a
@@ -1987,6 +2025,8 @@ public class Bubble : Window {
             // Still growing: the photographed blur is shown.
             if (slide.Y != 0 || (now - liveMoved).TotalMilliseconds < 100) return;
             liveSettled = true;
+            LookPanes();
+            ClipBelow();
             Fade(backCanvas, 0, 200, 40);
         }
         // The newest size isn't on screen yet: one frame back is what the bubble shows now.
@@ -2005,6 +2045,29 @@ public class Bubble : Window {
             LiveStop();
             return;
         }
+        // The edges below and the older messages: where they were a frame ago, like the bubble.
+        int n = 1;
+        foreach (var p in Behind()) {
+            var now_ = new Rect();
+            double o = 0;
+            if (p.Root.Visibility == Visibility.Visible && p.Root.Opacity > 0.02) {
+                try { now_ = p.Root.TransformToAncestor(this).TransformBounds(new Rect(0, 0, p.W, p.H)); o = p.Root.Opacity * Opacity; } catch (InvalidOperationException) { }
+            }
+            var at = p.Last.Width > 0 && now_.Width > 0 ? p.Last : now_;
+            p.Last = now_;
+            if (o <= 0) continue;
+            double k_ = at.Width / p.W;
+            LiveBlur.Extra(n++, (at.X + inset) * dpi, (at.Y + inset) * dpi, (at.Width - 2 * inset) * dpi, (at.Height - 2 * inset) * dpi, (p.R * k_ - inset) * dpi, o);
+        }
+        for (int m = n; m < liveExtras; m++) LiveBlur.Extra(m, 0, 0, 0, 0, 0, 0);
+        liveExtras = n;
+    }
+    int liveExtras;
+
+    System.Collections.Generic.IEnumerable<Pane> Behind() {
+        yield return shelf2Pane;
+        yield return shelfPane;
+        foreach (var p in cards) yield return p;
     }
 
     double LeftFor(double w) {
@@ -2639,6 +2702,7 @@ public static class LiveBlur {
     static Action<IntPtr, double, double, double, double, double, double> shape;
     static int glassFails;
     static Action<int> glassRows;
+    static Action<int, double, double, double, double, double, double> extra;
     static Action hide, glassStop;
     static volatile Action<int, int, int, int, int, byte[], int, Action<byte[], int, int>, Action<string>> glassStart;
 
@@ -2683,6 +2747,7 @@ public static class LiveBlur {
             show = (Action<IntPtr, int, int, int, int>)Delegate.CreateDelegate(typeof(Action<IntPtr, int, int, int, int>), ty, "Show");
             shape = (Action<IntPtr, double, double, double, double, double, double>)Delegate.CreateDelegate(typeof(Action<IntPtr, double, double, double, double, double, double>), ty, "Shape");
             hide = (Action)Delegate.CreateDelegate(typeof(Action), ty, "Hide");
+            extra = (Action<int, double, double, double, double, double, double>)Delegate.CreateDelegate(typeof(Action<int, double, double, double, double, double, double>), ty, "Extra");
             var tg = res.CompiledAssembly.GetType("FennNotify.LiveGlass", true);
             glassStart = (Action<int, int, int, int, int, byte[], int, Action<byte[], int, int>, Action<string>>)Delegate.CreateDelegate(
                 typeof(Action<int, int, int, int, int, byte[], int, Action<byte[], int, int>, Action<string>>), tg, "Start");
@@ -2716,6 +2781,7 @@ public static class LiveBlur {
 
     public static bool Show(IntPtr above, int x, int y, int w, int h) { return Try(() => show(above, x, y, w, h)); }
     public static bool Shape(IntPtr above, double x, double y, double w, double h, double r, double o) { return Try(() => shape(above, x, y, w, h, r, o)); }
+    public static void Extra(int i, double x, double y, double w, double h, double r, double o) { if (type != null) Try(() => extra(i, x, y, w, h, r, o)); }
     public static void Hide() { if (hide != null) Try(() => hide()); }
 
     // ---- the live picture for Glass (liveglass.cs)

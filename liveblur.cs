@@ -36,8 +36,29 @@ public static class LiveBlurWindow {
     static Comp.Compositor comp;
     static Comp.CompositionTarget target;
     static Comp.ContainerVisual root;
-    static Comp.SpriteVisual blur;
-    static Comp.CompositionRoundedRectangleGeometry shape;
+    static Comp.CompositionBackdropBrush behind;
+
+    // One blurred shape: the bubble (the first), the edges under it, the older messages.
+    sealed class Bit {
+        public Comp.ContainerVisual Visual;
+        public Comp.SpriteVisual Blur;
+        public Comp.CompositionRoundedRectangleGeometry Shape;
+    }
+    static readonly System.Collections.Generic.List<Bit> pieces = new System.Collections.Generic.List<Bit>();
+
+    static Bit Get(int i) {
+        while (pieces.Count <= i) {
+            var p = new Bit { Visual = comp.CreateContainerVisual(), Blur = comp.CreateSpriteVisual(), Shape = comp.CreateRoundedRectangleGeometry() };
+            p.Blur.Brush = behind;
+            p.Blur.Size = p.Visual.Size = root.Size;
+            p.Visual.Children.InsertAtTop(p.Blur);
+            p.Visual.Clip = comp.CreateGeometricClip(p.Shape);
+            p.Visual.Opacity = 0;
+            root.Children.InsertAtTop(p.Visual);
+            pieces.Add(p);
+        }
+        return pieces[i];
+    }
 
     static void Check(int hr) { if (hr < 0) Marshal.ThrowExceptionForHR(hr); }
 
@@ -60,11 +81,7 @@ public static class LiveBlurWindow {
         target = (Comp.CompositionTarget)Marshal.GetObjectForIUnknown(t);
         Marshal.Release(t);
         root = comp.CreateContainerVisual();
-        blur = comp.CreateSpriteVisual();
-        blur.Brush = comp.CreateHostBackdropBrush();
-        root.Children.InsertAtTop(blur);
-        shape = comp.CreateRoundedRectangleGeometry();
-        root.Clip = comp.CreateGeometricClip(shape);
+        behind = comp.CreateHostBackdropBrush();
         target.Root = root;
     }
 
@@ -72,7 +89,8 @@ public static class LiveBlurWindow {
     public static void Show(IntPtr above, int x, int y, int w, int h) {
         if (window == IntPtr.Zero) Create();
         root.Opacity = 0;
-        root.Size = blur.Size = new Vector2(w, h);
+        root.Size = new Vector2(w, h);
+        foreach (var p in pieces) { p.Visual.Size = p.Blur.Size = root.Size; p.Visual.Opacity = 0; }
         SetWindowPos(window, above, x, y, w, h, 0x0010 | 0x0040);  // no activation, show
     }
 
@@ -82,10 +100,22 @@ public static class LiveBlurWindow {
         // Whatever slipped in between (Fenn raising itself) goes back under both.
         if (GetWindow(above, 2) != window)
             SetWindowPos(window, above, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010);
-        shape.Offset = new Vector2((float)x, (float)y);
-        shape.Size = new Vector2((float)Math.Max(0, w), (float)Math.Max(0, h));
-        shape.CornerRadius = new Vector2((float)Math.Max(0, r));
-        root.Opacity = (float)Math.Max(0, Math.Min(1, opacity));
+        root.Opacity = 1;
+        Piece(0, x, y, w, h, r, opacity);
+    }
+
+    /// Another blurred shape next to the bubble, from 1 on; opacity 0 takes it away.
+    public static void Extra(int i, double x, double y, double w, double h, double r, double opacity) {
+        if (window != IntPtr.Zero) Piece(i, x, y, w, h, r, opacity);
+    }
+
+    static void Piece(int i, double x, double y, double w, double h, double r, double opacity) {
+        var p = Get(i);
+        p.Visual.Opacity = (float)Math.Max(0, Math.Min(1, opacity));
+        if (opacity <= 0) return;
+        p.Shape.Offset = new Vector2((float)x, (float)y);
+        p.Shape.Size = new Vector2((float)Math.Max(0, w), (float)Math.Max(0, h));
+        p.Shape.CornerRadius = new Vector2((float)Math.Max(0, r));
     }
 
     public static void Hide() {
