@@ -50,7 +50,7 @@ take calls, and keep a messages-style history in the island.
 - **The bubble:** a small bubble grows out of Fenn's pill with the sender's
   photo (the app's icon on it), the name and the message, then shrinks back
   after a few seconds. **Click** it to open the chat. **Hover** to keep it
-  open. **Options** opens a menu with **Reply** and the app's own buttons (e.g.
+  open and get the **reply field**. **Options** has the app's own buttons (e.g.
   *Mark as Read*, or WhatsApp's *Mute chat for 8 hours*). The small arrow opens
   the message with all of them listed, and **...** there mutes the app.
   Older unread messages of the same chat wait **under the bubble**: click their

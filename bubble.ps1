@@ -1203,14 +1203,14 @@ public class Bubble : Window {
         Deactivated += (s, e) => {
             typing = false;
             NoActivate(true);
-            if (!pinned && !hovering && reply.Text.Length == 0 && expanded && !collapsing) { hoverOpen = replyOpen = false; Relayout(); }
+            if (!pinned && !hovering && reply.Text.Length == 0 && expanded && !collapsing) { hoverOpen = false; Relayout(); }
         };
 
         tick = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
         int n = 0;
         tick.Tick += (s, e) => {
             if (!IsVisible) return;
-            if (expanded && !collapsing && !hovering && !typing && !menuShown && !stackOpen && DateTime.Now >= collapseAt) Collapse();
+            if (expanded && !collapsing && !hovering && !typing && !menuShown && !stackOpen && DateTime.Now >= collapseAt.AddSeconds(reply.Text.Length > 0 ? 30 : 0)) Collapse();  // a half-written reply isn't thrown away so soon
             if (++n % 10 == 0 && !typing) KeepOnTop(); // Fenn re-asserts its own topmost now and then
         };
         tick.Start();
@@ -1250,9 +1250,10 @@ public class Bubble : Window {
     void HoverIn() {
         hovering = true;
         if (!expanded || collapsing) return;
-        bool grows = !FullLayout;
+        bool pill = !FullLayout;
         hoverOpen = true;
-        if (grows) Relayout(); else ShowControls();
+        // The reply field opens with it, when the app takes replies.
+        if (pill || ReplyOpen) Relayout(!pill); else ShowControls();
     }
 
     void HoverOut() {
@@ -1262,14 +1263,14 @@ public class Bubble : Window {
         CloseStack();
         if (!expanded || collapsing) return;
         if (pinned || typing || reply.Text.Length > 0) { ShowControls(); return; }
-        hoverOpen = listOpen = replyOpen = false;
+        hoverOpen = listOpen = false;
         Relayout();
     }
 
     /// What only shows under the mouse. The time makes room for the arrow, like on a Mac.
     void ShowControls() {
         bool on = hovering && expanded && !collapsing && FullLayout, more = on && !pinned && choices.Count > 0;
-        bool options = more && !listOpen && !replyOpen;
+        bool options = more && !listOpen;
         Show(chevronBtn, more); Show(dotsBtn, on && !pinned && listOpen);
         Show(optionsBtn, options);
         Fade(whenText, more ? 0 : 1, 140);
@@ -1280,7 +1281,7 @@ public class Bubble : Window {
         Show(closePane.Root, on || (hovering && expanded && !collapsing));
         turn.BeginAnimation(RotateTransform.AngleProperty, new DoubleAnimation(listOpen ? 90 : 0, TimeSpan.FromSeconds(0.6)) { EasingFunction = new SpringEase(0.36, 1, 0.6, 0) });
         // More messages behind this one: the edge of the next card shows below it.
-        bool shelf = lastMore > 0 && expanded && !collapsing && FullLayout && !listOpen && !replyOpen && !pinned && !stackOpen;
+        bool shelf = lastMore > 0 && expanded && !collapsing && FullLayout && !listOpen && !pinned && !stackOpen;
         ShowShelf(shelfPane, shelf);
         ShowShelf(shelf2Pane, shelf && lastMore > 1);
     }
@@ -1506,7 +1507,7 @@ public class Bubble : Window {
             var back = new ColorAnimation(Colors.Black, TimeSpan.FromMilliseconds(120));
             var mine = bodyFade;
             back.Completed += (s, e) => { if (bodyFade == mine) { bodyText.OpacityMask = null; bodyFade = null; } };
-            if (listOpen || replyOpen) { bodyText.OpacityMask = null; bodyFade = null; }  // it may get more lines now
+            if (listOpen) { bodyText.OpacityMask = null; bodyFade = null; }  // it may get more lines now
             else bodyFade.BeginAnimation(GradientStop.ColorProperty, back);
             return;
         }
@@ -1609,16 +1610,8 @@ public class Bubble : Window {
         if (hwnd != IntPtr.Zero) SetWindowPos(hwnd, new IntPtr(-1), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010);
     }
 
-    void StartReply() {
-        replyOpen = true;
-        listOpen = false;
-        CloseStack();
-        Relayout(true);
-        StartTyping();
-    }
-
     void StopTyping() {
-        typing = replyOpen = false;
+        typing = false;
         NoActivate(true);
         if (!hovering) hoverOpen = false;
         if (expanded && !collapsing) Relayout();
@@ -2062,13 +2055,14 @@ public class Bubble : Window {
 
     bool FullLayout { get { return size != 0 || hoverOpen; } }
 
-    bool listOpen, replyOpen, listShown, replyShown, callShown, fullShown = true;
+    bool ReplyOpen { get { return hasReply && hoverOpen && !pinned; } }
+    bool hasReply, listOpen, listShown, replyShown, callShown, fullShown = true;
 
     Size Target() {
         if (!FullLayout) return new Size(CompactW + 2 * EarW, PillH);
         double s = Scales[size];
         buttons.Visibility = pinned ? Visibility.Visible : Visibility.Collapsed;
-        replyRow.Visibility = replyOpen ? Visibility.Visible : Visibility.Collapsed;
+        replyRow.Visibility = ReplyOpen ? Visibility.Visible : Visibility.Collapsed;
         list.Visibility = listOpen ? Visibility.Visible : Visibility.Collapsed;
         bodyText.MaxHeight = listOpen || pinned ? 96 : 32;
         content.LayoutTransform = new ScaleTransform(s, s);
@@ -2114,7 +2108,7 @@ public class Bubble : Window {
     /// The rows below the message, after Target() measured with or without them.
     void ShowRows(bool smooth) {
         ShowRow(buttons, pinned, ref callShown, smooth, () => !pinned);
-        ShowRow(replyRow, replyOpen, ref replyShown, smooth, () => !replyOpen);
+        ShowRow(replyRow, ReplyOpen, ref replyShown, smooth, () => !ReplyOpen);
         ShowRow(list, listOpen, ref listShown, smooth, () => !listOpen);
     }
 
@@ -2160,7 +2154,8 @@ public class Bubble : Window {
         appBadge.Visibility = cAppBadge.Visibility = badgeBrush != null ? Visibility.Visible : Visibility.Collapsed;
         appBadge.Background = cAppBadge.Background = badgeBrush;
 
-        // Reply and the toast's own buttons go into the Options menu and the expanded list.
+        // The toast's own buttons go into the Options menu and the expanded list; the reply field opens on hover.
+        hasReply = !call && !string.IsNullOrEmpty(hint);
         CloseMenu();
         replyHint.Text = hint;
         reply.Text = "";
@@ -2173,7 +2168,6 @@ public class Bubble : Window {
             buttons.Children.Add(CallPill("Decline", "decline", dark ? Color.FromRgb(0xFF, 0x42, 0x45) : Color.FromRgb(0xFF, 0x38, 0x3C)));
             buttons.Children.Add(CallPill(silent ? "Muted" : "Mute", "mute", null));
         } else {
-            if (!string.IsNullOrEmpty(hint)) choices.Add(new Choice { Text = "Reply", Run = StartReply });
             for (int i = 0; i < labels.Length; i++) {
                 if (labels[i].Length == 0) continue;
                 int index = i;
@@ -2183,7 +2177,7 @@ public class Bubble : Window {
             if (choices.Count == 0) choices = new System.Collections.Generic.List<Choice>(muteChoices);  // nothing of its own: straight to muting
         }
         BuildList();
-        listOpen = replyOpen = false;
+        listOpen = false;
         bodyText.OpacityMask = null;
         bodyFade = null;
         collapseAt = DateTime.Now.AddSeconds(Math.Max(2, seconds));
@@ -2349,7 +2343,7 @@ public class Bubble : Window {
                 BeginTime = TimeSpan.FromMilliseconds(GrowMs + 110 - 300) };
             up.Completed += (s2, e2) => {
                 if (!collapsing) return;
-                collapsing = false; expanded = false; hoverOpen = listOpen = replyOpen = false;
+                collapsing = false; expanded = false; hoverOpen = listOpen = false;
                 HookMouse(false);
                 LiveStop();
                 Hide();
@@ -2371,7 +2365,7 @@ public class Bubble : Window {
             var f = new DoubleAnimation(0, TimeSpan.FromMilliseconds(140));
             f.Completed += (s2, e2) => {
                 if (!collapsing) return;
-                collapsing = false; expanded = false; hoverOpen = listOpen = replyOpen = false;
+                collapsing = false; expanded = false; hoverOpen = listOpen = false;
                 HookMouse(false);
                 LiveStop();
                 Hide();
