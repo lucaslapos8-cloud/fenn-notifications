@@ -1099,7 +1099,7 @@ public class Bubble : Window {
         optionsArrow.Margin = new Thickness(6, 2, 0, 0);
         op.Children.Add(optionsArrow);
         optionsBtn = new Border { Height = 22, CornerRadius = new CornerRadius(11), Child = op, Cursor = Cursors.Arrow, HorizontalAlignment = HorizontalAlignment.Right,
-                                  VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(0, 0, 12, 14), Opacity = 0, IsHitTestVisible = false, BorderThickness = new Thickness(0) };
+                                  VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 30, 12, 0), Opacity = 0, IsHitTestVisible = false, BorderThickness = new Thickness(0) };
         Grid.SetColumnSpan(optionsBtn, 2);
         optionsBtn.MouseEnter += (s, e) => optionsBtn.Background = ButtonFill(true);
         optionsBtn.MouseLeave += (s, e) => optionsBtn.Background = ButtonFill(false);
@@ -1116,6 +1116,7 @@ public class Bubble : Window {
         replyRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         replyRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         Grid.SetRow(replyRow, 2);
+        replyRow.RenderTransform = replyMove;
         content.Children.Add(replyRow);
         replyBox = new Border { Height = 30, CornerRadius = new CornerRadius(15), BorderThickness = new Thickness(1) };
         var rg = new Grid();
@@ -1145,6 +1146,7 @@ public class Bubble : Window {
         // ---- the expanded bubble's list
         list = new StackPanel { Visibility = Visibility.Collapsed, Margin = new Thickness(0, 0, 0, 5) };
         Grid.SetRow(list, 3);
+        list.RenderTransform = listMove;
         content.Children.Add(list);
 
         // ---- pieces of their own around the card
@@ -1294,7 +1296,8 @@ public class Bubble : Window {
         bool on = hovering && expanded && !collapsing && FullLayout, more = on && !pinned && choices.Count > 0;
         bool options = more && !listOpen;
         Show(chevronBtn, more); Show(dotsBtn, on && !pinned && listOpen);
-        Show(optionsBtn, options);
+        optionsBtn.IsHitTestVisible = options;
+        Fade(optionsBtn, options ? 1 : 0, options ? 170 : 110, options && listShown != listOpen ? 90 : 0);
         Fade(whenText, more ? 0 : 1, 140);
         Fade(moreText, listOpen ? 0 : 1, 140);
         moreText.IsHitTestVisible = !listOpen;
@@ -1541,7 +1544,6 @@ public class Bubble : Window {
             else bodyFade.BeginAnimation(GradientStop.ColorProperty, back);
             return;
         }
-        optionsBtn.Margin = new Thickness(0, 0, 12, bodyText.ActualHeight > 17 ? 8 : 14);  // clear of the line above
         double w = bodyText.ActualWidth, h = bodyText.ActualHeight, end = w + 16 - 12 - optionsBtn.ActualWidth - 4;
         if (w < 1 || h < 1 || end < 20) return;
         bodyFade = new GradientStop(Colors.Black, end / w);
@@ -1551,10 +1553,13 @@ public class Bubble : Window {
         var d = new DrawingGroup();
         if (h > 17) d.Children.Add(new GeometryDrawing(Brushes.Black, null, new RectangleGeometry(new Rect(0, 0, w, h - 16))));
         d.Children.Add(new GeometryDrawing(fade, null, new RectangleGeometry(new Rect(0, Math.Max(0, h - 16), w, Math.Min(16, h)))));
-        bodyText.OpacityMask = new DrawingBrush(d) { ViewboxUnits = BrushMappingMode.Absolute, Viewbox = new Rect(0, 0, w, h), ViewportUnits = BrushMappingMode.Absolute, Viewport = new Rect(0, 0, w, h), Stretch = Stretch.Fill };
+        lines = new SolidColorBrush(Colors.Black);
+        d.Children.Add(new GeometryDrawing(lines, null, new RectangleGeometry(new Rect(0, h, w, 140))));  // lines still being covered
+        bodyText.OpacityMask = new DrawingBrush(d) { ViewboxUnits = BrushMappingMode.Absolute, Viewbox = new Rect(0, 0, w, h + 140), ViewportUnits = BrushMappingMode.Absolute, Viewport = new Rect(0, 0, w, h + 140), Stretch = Stretch.Fill };
         bodyFade.BeginAnimation(GradientStop.ColorProperty, new ColorAnimation(Color.FromArgb(0, 0, 0, 0), TimeSpan.FromMilliseconds(160)));
     }
     GradientStop bodyFade;
+    SolidColorBrush lines;   // the lines a closed message doesn't have
 
     // ---- the menu: a separate piece of glass, 24 high entries, blue under the mouse
     bool menuShown;
@@ -2029,10 +2034,16 @@ public class Bubble : Window {
             ClipBelow();
             Fade(backCanvas, 0, 200, 40);
         }
-        // The newest size isn't on screen yet: one frame back is what the bubble shows now.
-        w = lastW; h = lastH;
-        int older = liveSizes.Count - 1;
-        foreach (var z in liveSizes) if (older-- > 0) { w = Math.Min(w, z[1]); h = Math.Min(h, z[2]); }
+        // The newest sizes aren't on screen yet: what the bubble shows now is about 13 ms old. Going
+        // by that one, the blur neither runs ahead of a closing edge nor sticks out of a growing one.
+        bool seen_ = false;
+        foreach (var z in liveSizes) {
+            if (seen_ && (now.Ticks - z[0]) / TimeSpan.TicksPerMillisecond < 13) break;
+            lastW = z[1]; lastH = z[2]; lastY = z[3];
+            w = seen_ ? Math.Min(w, lastW) : lastW; h = seen_ ? Math.Min(h, lastH) : lastH;
+            seen_ = true;
+        }
+        w = Math.Min(w, lastW); h = Math.Min(h, lastH);
         if (!FennLayout.Notch) w = Math.Min(w, Width - 2 * Pad);
         double dpi = FennLayout.Scale(), left = LeftFor(w), top = lastY;
         double r = CardRadius(h), inset = 0.35;  // its corners are plain circles, up to a third of a pixel wider than ours
@@ -2136,13 +2147,95 @@ public class Bubble : Window {
         replyRow.Visibility = ReplyOpen ? Visibility.Visible : Visibility.Collapsed;
         list.Visibility = listOpen ? Visibility.Visible : Visibility.Collapsed;
         bodyText.MaxHeight = listOpen || pinned ? 96 : 32;
+        bodyText.Margin = new Thickness(0);
         content.LayoutTransform = new ScaleTransform(s, s);
         UpdateLayout();  // a changed text only reaches the measurements above it here
         content.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
         // The photo sits in the middle of the closed message, and stays right there when it opens.
         double closed = Math.Max(Tall, 28 + 16 + Math.Min(bodyText.DesiredSize.Height, 32));
         face.Margin = new Thickness(Beside, (closed - Photo) / 2, 0, 0);
+        optionsBtn.Margin = new Thickness(0, closed - 22 - (bodyText.DesiredSize.Height > 17 ? 8 : 14), 12, 0);  // on the last line, clear of the one above
         return new Size(Math.Round(Wide * s) + 2 * EarW, Math.Ceiling(content.DesiredSize.Height));
+    }
+
+    // ---- what is below the message travels with the bubble's edge: the reply field and the list start
+    // from where they were seen last, and the lines of a long message are covered and uncovered, all on
+    // the very same spring as the card.
+    readonly TranslateTransform replyMove = new TranslateTransform(), listMove = new TranslateTransform();
+    int flowTurn;
+
+    double SeenAt(FrameworkElement row) {
+        if (row.Visibility != Visibility.Visible || row.Opacity < 0.02) return double.NaN;
+        try { return row.TransformToVisual(content).Transform(new Point(0, 0)).Y; } catch (InvalidOperationException) { return double.NaN; }
+    }
+
+    double BodySeen() {
+        var c = bodyText.Clip as RectangleGeometry;
+        return c != null ? c.Rect.Bottom : bodyText.ActualHeight;
+    }
+
+    void Flow(double replyWas, double listWas, double bodyWas) {
+        int turnNow = ++flowTurn;
+        double to = bodyText.DesiredSize.Height;
+        bool shrinks = bodyWas > to + 1;
+        bodyText.Clip = null;
+        if (shrinks) {
+            // Its lines are still there until they are covered, but take no room any more.
+            bodyText.MaxHeight = 96;
+            bodyText.Measure(new Size(bodyText.ActualWidth, 200));
+            bodyText.Margin = new Thickness(0, 0, 0, to - bodyText.DesiredSize.Height);
+        }
+        foreach (var m in new[] { replyMove, listMove }) { m.BeginAnimation(TranslateTransform.YProperty, null); m.Y = 0; }
+        content.UpdateLayout();
+        var time = TimeSpan.FromSeconds(moveSeconds);
+        Travel(replyRow, replyMove, replyWas, time);
+        // A list that just appears comes along with the field above it, as it leaves with it.
+        if (double.IsNaN(listWas) && listOpen) { double at = SeenAtRest(list); listWas = at + bodyWas - to; }
+        Travel(list, listMove, listWas, time);
+        if (Math.Abs(bodyWas - to) > 1 && bodyWas > 1 && to > 1) {
+            // Letters aren't cut by an edge: the lines fade while they are covered or uncovered.
+            double keep = Math.Min(bodyWas, to), wide = Math.Max(1, bodyText.ActualWidth);
+            bool own = bodyText.OpacityMask == null;
+            if (own) {
+                lines = new SolidColorBrush(Colors.Black);
+                var d = new DrawingGroup();
+                d.Children.Add(new GeometryDrawing(Brushes.Black, null, new RectangleGeometry(new Rect(0, 0, wide, keep))));
+                d.Children.Add(new GeometryDrawing(lines, null, new RectangleGeometry(new Rect(0, keep, wide, 140))));
+                bodyText.OpacityMask = new DrawingBrush(d) { ViewboxUnits = BrushMappingMode.Absolute, Viewbox = new Rect(0, 0, wide, keep + 140), ViewportUnits = BrushMappingMode.Absolute, Viewport = new Rect(0, 0, wide, keep + 140), Stretch = Stretch.Fill };
+            }
+            var mask = bodyText.OpacityMask;
+            lines.BeginAnimation(Brush.OpacityProperty, new DoubleAnimation(shrinks ? 1 : 0, shrinks ? 0 : 1, TimeSpan.FromMilliseconds(shrinks ? 130 : 240)) {
+                BeginTime = TimeSpan.FromMilliseconds(shrinks ? 0 : 60), EasingFunction = new QuadraticEase { EasingMode = EasingMode.EaseOut } });
+            if (!shrinks) lines.Opacity = 0;
+            var cover = new RectangleGeometry(new Rect(-10, -4, 1000, bodyWas + 4));
+            bodyText.Clip = cover;
+            var a = new RectAnimation(new Rect(-10, -4, 1000, to + 4), time) { EasingFunction = moveEase };
+            a.Completed += (s, e) => {
+                if (turnNow != flowTurn) return;
+                bodyText.Clip = null;
+                if (own && bodyText.OpacityMask == mask) bodyText.OpacityMask = null;
+                if (shrinks) { bodyText.MaxHeight = 32; bodyText.Margin = new Thickness(0); }
+            };
+            cover.BeginAnimation(RectangleGeometry.RectProperty, a);
+        }
+    }
+
+    void Travel(FrameworkElement row, TranslateTransform move, double was, TimeSpan time) {
+        double now = SeenAtRest(row);
+        if (double.IsNaN(was) || double.IsNaN(now) || Math.Abs(was - now) < 0.5) return;
+        move.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(was - now, 0, time) { EasingFunction = moveEase });
+    }
+
+    double SeenAtRest(FrameworkElement row) {
+        if (row.Visibility != Visibility.Visible) return double.NaN;
+        try { return row.TransformToVisual(content).Transform(new Point(0, 0)).Y; } catch (InvalidOperationException) { return double.NaN; }
+    }
+
+    void FlowReset() {
+        flowTurn++;
+        bodyText.Clip = null;
+        bodyText.Margin = new Thickness(0);
+        foreach (var m in new[] { replyMove, listMove }) { m.BeginAnimation(TranslateTransform.YProperty, null); m.Y = 0; }
     }
 
     void ShowLayout() {
@@ -2155,7 +2248,7 @@ public class Bubble : Window {
     /// Hover (at XS), the list, the reply field: the card springs to its new size and what is in it
     /// comes and goes with it.
     void Relayout(bool calm = false) {
-        double before = card.ActualHeight;
+        double before = card.ActualHeight, replyWas = SeenAt(replyRow), listWas = SeenAt(list), bodyWas = BodySeen();
         if (FullLayout) content.Visibility = Visibility.Visible;
         var t = Target();
         bool grows = t.Height > before;
@@ -2164,6 +2257,7 @@ public class Bubble : Window {
         ShowRows(true);
         ShowControls();
         NeedRows();
+        Flow(replyWas, listWas, bodyWas);
         if (fullShown == FullLayout) return;
         fullShown = FullLayout;
         UIElement now = fullShown ? (UIElement)content : compact, old = fullShown ? (UIElement)compact : content;
@@ -2194,7 +2288,7 @@ public class Bubble : Window {
             Fade(row, 1, 240, was ? 0 : 50);  // where it belongs from the start: text that moves with the edge is hard on the eyes
         } else if (was && smooth && FullLayout) {
             row.Visibility = Visibility.Visible;  // still there while the card closes over it
-            FadeAway(row, 140, gone);
+            FadeAway(row, row == list ? 200 : 150, gone);
         } else row.Visibility = Visibility.Collapsed;
     }
 
@@ -2246,6 +2340,7 @@ public class Bubble : Window {
             if (choices.Count == 0) choices = new System.Collections.Generic.List<Choice>(muteChoices);  // nothing of its own: straight to muting
         }
         BuildList();
+        FlowReset();
         listOpen = false;
         bodyText.OpacityMask = null;
         bodyFade = null;
