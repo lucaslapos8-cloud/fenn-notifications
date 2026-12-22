@@ -877,8 +877,10 @@ public class Bubble : Window {
         if (smooth > 0.001) g.BezierTo(c + v * near, c + v * (p - 2 * b), c + v * p, true, true);
     }
 
-    // Apple's 20 at size S, growing with the bubble.
-    static double cornerSize = 20;
+    // A message is 66 high instead of Apple's 56, with the photo and the space around it to
+    // match. The corners keep Apple's share of the height (20 of 56), and with it their curve.
+    const double Tall = 66, Photo = 40, Beside = 13, TextAt = 64, CornerShare = 20.0 / 56;
+    static double cornerSize = Tall * CornerShare;
 
     static double NotchRadius(double h) { return Math.Max(0, Math.Min((h - Ear) / 2 + 4, cornerSize)); }
     static double NotchSmoothing(double w, double h) {
@@ -958,7 +960,7 @@ public class Bubble : Window {
         ShowActivated = false;
         ResizeMode = ResizeMode.NoResize;
         Width = Wide * Scales[4] + Pad * 2 + Ear * 2;  // the notch's ears need room at XL too
-        Height = 680;  // room below for the menus, the list and the older messages; only what shows costs anything
+        Height = 780;  // room below for the menus, the list and the older messages; only what shows costs anything
         Left = SystemParameters.PrimaryScreenWidth / 2 - Width / 2;
         Top = 0;
         TextOptions.SetTextFormattingMode(this, TextFormattingMode.Display);
@@ -1017,24 +1019,24 @@ public class Bubble : Window {
         for (int i = 0; i < 4; i++) content.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         inner.Children.Add(content);
 
-        mainArea = new Grid { Background = Brushes.Transparent, Cursor = Cursors.Hand, MinHeight = 56 };
-        mainArea.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(58) });
+        mainArea = new Grid { Background = Brushes.Transparent, Cursor = Cursors.Hand, MinHeight = Tall };
+        mainArea.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(TextAt) });
         mainArea.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         content.Children.Add(mainArea);
 
-        face = new Grid { Width = 34, Height = 34, Margin = new Thickness(13, 0, 0, 0), HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center };
+        face = new Grid { Width = Photo, Height = Photo, Margin = new Thickness(Beside, 0, 0, 0), HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center };
         avatar = new Ellipse();
-        initial = new TextBlock { FontSize = 15, FontWeight = FontWeights.SemiBold, Foreground = Brushes.White,
+        initial = new TextBlock { FontSize = 17, FontWeight = FontWeights.SemiBold, Foreground = Brushes.White,
                                   HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
         face.Children.Add(avatar);
         face.Children.Add(initial);
         // The app's icon on the sender's photo: a small rounded square.
-        appBadge = new Border { Width = 16, Height = 16, CornerRadius = new CornerRadius(4), HorizontalAlignment = HorizontalAlignment.Right,
+        appBadge = new Border { Width = 18, Height = 18, CornerRadius = new CornerRadius(4.5), HorizontalAlignment = HorizontalAlignment.Right,
                                 VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(0, 0, -4, -2), Visibility = Visibility.Collapsed };
         face.Children.Add(appBadge);
         mainArea.Children.Add(face);
 
-        var text = new Grid { Margin = new Thickness(0, 12, 14, 12), VerticalAlignment = VerticalAlignment.Center };
+        var text = new Grid { Margin = new Thickness(0, 14, 16, 14), VerticalAlignment = VerticalAlignment.Center };
         text.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         text.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         text.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -1065,10 +1067,10 @@ public class Bubble : Window {
         chevron = Stroke("M0,0 L4.5,4.5 L0,9", 1.7);
         chevron.RenderTransformOrigin = new Point(0.5, 0.5);
         chevron.RenderTransform = turn;
-        chevronBtn = Corner(chevron, 6, () => { listOpen = !listOpen; CloseMenu(); CloseStack(); Relayout(true); });
+        chevronBtn = Corner(chevron, 8, () => { listOpen = !listOpen; CloseMenu(); CloseStack(); Relayout(true); });
         var dots = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
         for (int i = 0; i < 3; i++) dots.Children.Add(new Ellipse { Width = 2.8, Height = 2.8, Margin = new Thickness(1, 0, 1, 0) });
-        dotsBtn = Corner(dots, 26, () => { if (menuShown) CloseMenu(); else OpenMenu(muteChoices, lastApp + " Notifications", dotsBtn, 2); });
+        dotsBtn = Corner(dots, 28, () => { if (menuShown) CloseMenu(); else OpenMenu(muteChoices, lastApp + " Notifications", dotsBtn, 2); });
         mainArea.Children.Add(chevronBtn);
         mainArea.Children.Add(dotsBtn);
         var op = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(13, 0, 11, 1) };
@@ -1077,7 +1079,7 @@ public class Bubble : Window {
         optionsArrow.Margin = new Thickness(6, 2, 0, 0);
         op.Children.Add(optionsArrow);
         optionsBtn = new Border { Height = 22, CornerRadius = new CornerRadius(11), Child = op, Cursor = Cursors.Arrow, HorizontalAlignment = HorizontalAlignment.Right,
-                                  VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(0, 0, 9, 9), Opacity = 0, IsHitTestVisible = false, BorderThickness = new Thickness(0) };
+                                  VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(0, 0, 12, 14), Opacity = 0, IsHitTestVisible = false, BorderThickness = new Thickness(0) };
         Grid.SetColumnSpan(optionsBtn, 2);
         optionsBtn.MouseEnter += (s, e) => optionsBtn.Background = ButtonFill(true);
         optionsBtn.MouseLeave += (s, e) => optionsBtn.Background = ButtonFill(false);
@@ -1085,17 +1087,17 @@ public class Bubble : Window {
         mainArea.Children.Add(optionsBtn);
 
         // ---- a call's buttons
-        buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(12, 0, 12, 12), Visibility = Visibility.Collapsed };
+        buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(Beside, 0, Beside, Beside), Visibility = Visibility.Collapsed };
         Grid.SetRow(buttons, 1);
         content.Children.Add(buttons);
 
         // ---- the reply field
-        replyRow = new Grid { Margin = new Thickness(12, 0, 12, 12), Visibility = Visibility.Collapsed };
+        replyRow = new Grid { Margin = new Thickness(Beside, 0, Beside, Beside), Visibility = Visibility.Collapsed };
         replyRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         replyRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         Grid.SetRow(replyRow, 2);
         content.Children.Add(replyRow);
-        replyBox = new Border { Height = 28, CornerRadius = new CornerRadius(14), BorderThickness = new Thickness(1) };
+        replyBox = new Border { Height = 30, CornerRadius = new CornerRadius(15), BorderThickness = new Thickness(1) };
         var rg = new Grid();
         replyHint = new TextBlock { Margin = new Thickness(13, 0, 8, 1), VerticalAlignment = VerticalAlignment.Center, FontSize = 13, IsHitTestVisible = false };
         reply = new TextBox { Background = Brushes.Transparent, BorderThickness = new Thickness(0), FontSize = 13,
@@ -1110,7 +1112,7 @@ public class Bubble : Window {
         rg.Children.Add(reply);
         replyBox.Child = rg;
         replyRow.Children.Add(replyBox);
-        sendBtn = new Border { Width = 28, Height = 28, CornerRadius = new CornerRadius(14), Margin = new Thickness(6, 0, 0, 0), Cursor = Cursors.Hand, ToolTip = "Send",
+        sendBtn = new Border { Width = 30, Height = 30, CornerRadius = new CornerRadius(15), Margin = new Thickness(6, 0, 0, 0), Cursor = Cursors.Hand, ToolTip = "Send",
             Child = new System.Windows.Shapes.Path { Data = Geometry.Parse("M4.5,10.5 L4.5,0.5 M0,5 L4.5,0.5 L9,5"), Stroke = Brushes.White, StrokeThickness = 1.9,
                 StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round, StrokeLineJoin = PenLineJoin.Round,
                 HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center } };
@@ -1239,7 +1241,7 @@ public class Bubble : Window {
     /// A small button in the top right corner, `right` from the edge.
     Border Corner(UIElement child, double right, Action click) {
         var b = new Border { Width = 20, Height = 20, CornerRadius = new CornerRadius(10), Child = child, Background = Brushes.Transparent, Cursor = Cursors.Arrow, Opacity = 0, IsHitTestVisible = false,
-                             HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 5, right, 0) };
+                             HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 7, right, 0) };
         Grid.SetColumnSpan(b, 2);
         b.MouseEnter += (s, e) => b.Background = Overlay(0x1E);
         b.MouseLeave += (s, e) => b.Background = Brushes.Transparent;
@@ -1276,7 +1278,7 @@ public class Bubble : Window {
         Fade(whenText, more ? 0 : 1, 140);
         Fade(moreText, listOpen ? 0 : 1, 140);
         moreText.IsHitTestVisible = !listOpen;
-        moreLift.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(more ? -4.5 : 0, TimeSpan.FromSeconds(0.4)) { EasingFunction = new SpringEase(0.28, 1, 0.4, 0) });  // in line with the arrow, clear of Options
+        moreLift.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(more ? 17 - TimeCentre() : 0, TimeSpan.FromSeconds(0.4)) { EasingFunction = new SpringEase(0.28, 1, 0.4, 0) });  // in line with the arrow, clear of Options
         MaskBody(options);
         Show(closePane.Root, on || (hovering && expanded && !collapsing));
         turn.BeginAnimation(RotateTransform.AngleProperty, new DoubleAnimation(listOpen ? 90 : 0, TimeSpan.FromSeconds(0.6)) { EasingFunction = new SpringEase(0.36, 1, 0.6, 0) });
@@ -1401,16 +1403,16 @@ public class Bubble : Window {
 
     /// An older message, laid out like the bubble itself.
     FrameworkElement CardLine(Older m) {
-        var g = new Grid { Width = Wide, MinHeight = 56, Background = Brushes.Transparent, Cursor = Cursors.Hand };
-        g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(58) });
+        var g = new Grid { Width = Wide, MinHeight = Tall, Background = Brushes.Transparent, Cursor = Cursors.Hand };
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(TextAt) });
         g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        var f = new Grid { Width = 34, Height = 34, Margin = new Thickness(13, 0, 0, 0), HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center };
+        var f = new Grid { Width = Photo, Height = Photo, Margin = new Thickness(Beside, 0, 0, 0), HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center };
         f.Children.Add(new Ellipse { Fill = avatar.Fill });
-        if (initial.Text.Length > 0) f.Children.Add(new TextBlock { Text = initial.Text, FontSize = 15, FontWeight = FontWeights.SemiBold, Foreground = Brushes.White, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center });
-        if (appBadge.Visibility == Visibility.Visible) f.Children.Add(new Border { Width = 16, Height = 16, CornerRadius = new CornerRadius(4), Background = appBadge.Background, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(0, 0, -4, -2) });
+        if (initial.Text.Length > 0) f.Children.Add(new TextBlock { Text = initial.Text, FontSize = 17, FontWeight = FontWeights.SemiBold, Foreground = Brushes.White, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center });
+        if (appBadge.Visibility == Visibility.Visible) f.Children.Add(new Border { Width = 18, Height = 18, CornerRadius = new CornerRadius(4.5), Background = appBadge.Background, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(0, 0, -4, -2) });
         g.Children.Add(f);
-        var text = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 12, 14, 12) };
+        var text = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 14, 16, 14) };
         var name = new TextBlock { FontSize = 13, Foreground = Ink(1), TextTrimming = TextTrimming.CharacterEllipsis, LineHeight = 16, LineStackingStrategy = LineStackingStrategy.BlockLineHeight };
         AddRich(name.Inlines, string.IsNullOrEmpty(lastTitle) ? lastApp : lastTitle, 13, null, FontWeights.Bold);
         text.Children.Add(name);
@@ -1420,7 +1422,9 @@ public class Bubble : Window {
         Grid.SetColumn(text, 1);
         Grid.SetColumnSpan(text, 2);
         g.Children.Add(text);
-        var when = new TextBlock { Text = m.When, FontSize = 11, Foreground = whenText.Foreground, Margin = new Thickness(8, 12, 14, 0), VerticalAlignment = VerticalAlignment.Top };
+        var when = new TextBlock { Text = m.When, FontSize = 11, Foreground = whenText.Foreground, Margin = new Thickness(8, 18, 16, 0), VerticalAlignment = VerticalAlignment.Top };
+        body.Measure(new Size(Wide - TextAt - 16, 100));
+        if (body.DesiredSize.Height > 17) when.Margin = new Thickness(8, 15, 16, 0);  // level with the name
         Grid.SetColumn(when, 2);
         g.Children.Add(when);
         g.MouseEnter += (s, e) => { g.Background = Overlay(0x0E); OverCard(m); };
@@ -1495,6 +1499,10 @@ public class Bubble : Window {
         return b;
     }
 
+    double TimeCentre() {
+        try { return titleText.TransformToVisual(mainArea).Transform(new Point(0, 8.5)).Y; } catch (InvalidOperationException) { return 25; }
+    }
+
     static void Show(UIElement el, bool on) {
         el.IsHitTestVisible = on;
         Fade(el, on ? 1 : 0, on ? 160 : 110);
@@ -1511,8 +1519,8 @@ public class Bubble : Window {
             else bodyFade.BeginAnimation(GradientStop.ColorProperty, back);
             return;
         }
-        optionsBtn.Margin = new Thickness(0, 0, 9, bodyText.ActualHeight > 17 ? 6 : 9);  // clear of the line above
-        double w = bodyText.ActualWidth, h = bodyText.ActualHeight, end = w + 14 - 9 - optionsBtn.ActualWidth - 4;
+        optionsBtn.Margin = new Thickness(0, 0, 12, bodyText.ActualHeight > 17 ? 8 : 14);  // clear of the line above
+        double w = bodyText.ActualWidth, h = bodyText.ActualHeight, end = w + 16 - 12 - optionsBtn.ActualWidth - 4;
         if (w < 1 || h < 1 || end < 20) return;
         bodyFade = new GradientStop(Colors.Black, end / w);
         var fade = new LinearGradientBrush { StartPoint = new Point(0, 0), EndPoint = new Point(1, 0) };
@@ -2071,7 +2079,7 @@ public class Bubble : Window {
         if (bodyText.DesiredSize.Height > 33 != (face.VerticalAlignment == VerticalAlignment.Top)) {
             bool tall = bodyText.DesiredSize.Height > 33;  // a long message: the photo stays at its top
             face.VerticalAlignment = tall ? VerticalAlignment.Top : VerticalAlignment.Center;
-            face.Margin = new Thickness(13, tall ? 11 : 0, 0, 0);
+            face.Margin = new Thickness(Beside, tall ? Beside : 0, 0, 0);
         }
         return new Size(Math.Round(Wide * s) + 2 * EarW, Math.Ceiling(content.DesiredSize.Height));
     }
@@ -2284,7 +2292,7 @@ public class Bubble : Window {
 
     Border CallPill(string label, string what, Color? fill) {
         var t = new TextBlock { Text = label, FontSize = 13, FontWeight = FontWeights.Medium, VerticalAlignment = VerticalAlignment.Center };
-        var b = new Border { CornerRadius = new CornerRadius(14), Height = 28, Padding = new Thickness(16, 0, 16, 1), Margin = new Thickness(6, 0, 0, 0),
+        var b = new Border { CornerRadius = new CornerRadius(15), Height = 30, Padding = new Thickness(17, 0, 17, 1), Margin = new Thickness(6, 0, 0, 0),
                              BorderThickness = new Thickness(0), Cursor = Cursors.Hand, Child = t };
         if (fill.HasValue) b.Tag = fill.Value;
         StyleButton(b);
@@ -2439,7 +2447,7 @@ public class Bubble : Window {
                     string was = style;
                     style = f[1] == "glass" || f[1] == "tinted" ? f[1] : "solid";
                     int sz; if (int.TryParse(f[2], out sz)) size = Math.Max(0, Math.Min(4, sz));
-                    cornerSize = Math.Round(20 * Scales[size]);
+                    cornerSize = Math.Round(Tall * CornerShare * Scales[size]);
                     Reshape();
                     int tl; if (f.Length >= 4 && int.TryParse(f[3], out tl)) tint = Math.Max(0, Math.Min(3, tl));
                     if (style != was) { LiveStop(); if (glassOn) { glassOn = false; backdrop.Source = null; } }
