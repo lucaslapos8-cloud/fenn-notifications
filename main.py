@@ -1328,6 +1328,10 @@ def on_bubble(msg):
         if n:
             n["unread"] = False
             draw()
+    elif kind == "delete":  # the x on an older message of the stack
+        n = find(arg)
+        if n:
+            delete_note(n)
     elif kind == "action":
         oid, _, idx = arg.partition("|")
         n = find(oid)

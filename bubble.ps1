@@ -18,7 +18,7 @@
 #   qswitch|id|hwnd|b64 name|b64 within   (open a chat through the app's quick switcher: Ctrl+K, name,
 #                                          the result that also names "within" (a server), Enter)
 # and it answers on stdout: ready, click|id, dismiss|id, hidden|id,
-# reply|id|b64 text, action|id|index, mute|id|<15|60|forever|off>, call|id|<accept|decline|mute>,
+# delete|id, history, reply|id|b64 text, action|id|index, mute|id|<15|60|forever|off>, call|id|<accept|decline|mute>,
 # ncclick|id|<ok|miss|reason>, qswitch|id|<ok|miss|reason>
 
 $ErrorActionPreference = 'Stop'
@@ -476,9 +476,10 @@ public class SpringEase : EasingFunctionBase {
 
 public class Bubble : Window {
     // Device-independent pixels. The pill matches Fenn's collapsed notch.
-    const double PillW = FennLayout.PillW, PillH = FennLayout.PillH, Wide = 344, CompactW = 300, Pad = 34;
+    const double PillW = FennLayout.PillW, PillH = FennLayout.PillH, Wide = 344, CompactW = 340, Pad = 34;
     // Size 0 is the compact, pill-high bubble; 1..4 scale the full bubble.
-    static readonly double[] Scales = { 1.0, 0.85, 1.0, 1.15, 1.3 };
+    // Everything keeps Apple's proportions; S is Apple's own size, M 400 wide.
+    static readonly double[] Scales = { 1.0, 1.0, 1.163, 1.34, 1.51 };
     const int GrowMs = 520, ShrinkMs = 380;
 
     readonly Border card, sendBtn, replyBox, optionsBtn, chevronBtn, dotsBtn;
@@ -494,7 +495,8 @@ public class Bubble : Window {
     readonly TextBox reply;
     readonly StackPanel buttons, list;
     readonly System.Windows.Shapes.Path closeGlyph;
-    readonly Pane closePane, menuPane, shelfPane, shelf2Pane;
+    readonly Pane closePane, menuPane, shelfPane, shelf2Pane, cardClose;
+    readonly System.Windows.Shapes.Path cardCloseGlyph;
     readonly Border stackGround;
     readonly DispatcherTimer tick;
 
@@ -840,7 +842,7 @@ public class Bubble : Window {
 
     bool OverFennPill(POINT pt) {
         try {
-            if (!Over(card, pt) && !(menuShown && Over(menuPane.Root, pt)) && !(stackOpen && Over(stackGround, pt)) && !(hovering && Over(closePane.Root, pt))) return false;
+            if (!Over(card, pt) && !(menuShown && Over(menuPane.Root, pt)) && !(stackOpen && (Over(stackGround, pt) || Over(cardClose.Root, pt))) && !(hovering && Over(closePane.Root, pt))) return false;
             // Fenn's pill (plus the room it grows into on hover), wherever Fenn put it.
             double sc = FennLayout.Scale(), x = pt.X / sc, y = pt.Y / sc;
             return x >= pill.Left - 30 && x <= pill.Right + 30 && y <= pill.Bottom + 28;
@@ -875,7 +877,7 @@ public class Bubble : Window {
         if (smooth > 0.001) g.BezierTo(c + v * near, c + v * (p - 2 * b), c + v * p, true, true);
     }
 
-    // Apple's 20 at size M, growing with the bubble.
+    // Apple's 20 at size S, growing with the bubble.
     static double cornerSize = 20;
 
     static double NotchRadius(double h) { return Math.Max(0, Math.Min((h - Ear) / 2 + 4, cornerSize)); }
@@ -956,7 +958,7 @@ public class Bubble : Window {
         ShowActivated = false;
         ResizeMode = ResizeMode.NoResize;
         Width = Wide * Scales[4] + Pad * 2 + Ear * 2;  // the notch's ears need room at XL too
-        Height = 560;  // room below for the menus, the list and the older messages; only what shows costs anything
+        Height = 680;  // room below for the menus, the list and the older messages; only what shows costs anything
         Left = SystemParameters.PrimaryScreenWidth / 2 - Width / 2;
         Top = 0;
         TextOptions.SetTextFormattingMode(this, TextFormattingMode.Display);
@@ -1148,6 +1150,18 @@ public class Bubble : Window {
         closePane.Root.Visibility = Visibility.Visible;
         closePane.Root.IsHitTestVisible = false;
         closePane.Root.ToolTip = "Dismiss";
+        // One more of them for the older messages: it goes to the one under the mouse.
+        cardClose = new Pane(this);
+        above.Children.Insert(0, cardClose.Root);
+        cardCloseGlyph = Stroke("M0,0 L6.4,6.4 M6.4,0 L0,6.4", 1.5);
+        cardClose.Content.Children.Add(cardCloseGlyph);
+        cardClose.Root.Opacity = 0;
+        cardClose.Root.IsHitTestVisible = false;
+        cardClose.Root.Visibility = Visibility.Visible;
+        cardClose.Root.ToolTip = "Delete";
+        cardClose.Root.MouseLeftButtonUp += (s, e) => { e.Handled = true; DeleteOlder(overCard); };
+        cardLeave.Tick += (s, e) => { cardLeave.Stop(); if (!cardClose.Root.IsMouseOver && !onCard) HideCardClose(); };
+        cardClose.Root.MouseLeave += (s, e) => { cardLeave.Stop(); cardLeave.Start(); };
         closePane.Root.MouseLeftButtonUp += (s, e) => { e.Handled = true; Dismiss(); };
 
         // ---- compact layout (size 0): pill high, one line
@@ -1175,13 +1189,13 @@ public class Bubble : Window {
         ApplyTheme();
 
         // The card, the close button and an open menu count as one: leaving means leaving all of them.
-        foreach (var el in new UIElement[] { card, closePane.Root, menuPane.Root, shelfPane.Root, shelf2Pane.Root, stackGround }) {
+        foreach (var el in new UIElement[] { card, closePane.Root, menuPane.Root, shelfPane.Root, shelf2Pane.Root, stackGround, cardClose.Root }) {
             el.MouseEnter += (s, e) => { leave.Stop(); if (!hovering) HoverIn(); };
             el.MouseLeave += (s, e) => { leave.Stop(); leave.Start(); };
         }
         leave.Tick += (s, e) => {
             leave.Stop();
-            bool inside = card.IsMouseOver || closePane.Root.IsMouseOver || menuPane.Root.IsMouseOver || shelfPane.Root.IsMouseOver || shelf2Pane.Root.IsMouseOver || stackGround.IsMouseOver;
+            bool inside = card.IsMouseOver || closePane.Root.IsMouseOver || menuPane.Root.IsMouseOver || shelfPane.Root.IsMouseOver || shelf2Pane.Root.IsMouseOver || stackGround.IsMouseOver || cardClose.Root.IsMouseOver;
             foreach (var p in cards) inside |= p.Root.IsMouseOver;
             if (hovering && !inside) HoverOut();
         };
@@ -1302,6 +1316,8 @@ public class Bubble : Window {
         CloseMenu();
         if (listOpen) { listOpen = false; Relayout(true); }
         stackOpen = true;
+        onCard = false;
+        HideCardClose();
         int turnNow = ++stackTurn;
         Peek(false);
         moreText.Text = "Show less";
@@ -1365,6 +1381,8 @@ public class Bubble : Window {
         int turnNow = ++stackTurn;
         moreText.Text = lastMore > 0 ? "+" + lastMore + " more" : "";
         stackGround.Visibility = Visibility.Collapsed;
+        onCard = false;
+        HideCardClose();
         foreach (var p in cards) {
             var card_ = p;
             p.Root.IsHitTestVisible = false;
@@ -1403,10 +1421,69 @@ public class Bubble : Window {
         var when = new TextBlock { Text = m.When, FontSize = 11, Foreground = whenText.Foreground, Margin = new Thickness(8, 12, 14, 0), VerticalAlignment = VerticalAlignment.Top };
         Grid.SetColumn(when, 2);
         g.Children.Add(when);
-        g.MouseEnter += (s, e) => g.Background = Overlay(0x0E);
-        g.MouseLeave += (s, e) => g.Background = Brushes.Transparent;
+        g.MouseEnter += (s, e) => { g.Background = Overlay(0x0E); OverCard(m); };
+        g.MouseLeave += (s, e) => { g.Background = Brushes.Transparent; onCard = false; cardLeave.Stop(); cardLeave.Start(); };
         g.MouseLeftButtonUp += (s, e) => { e.Handled = true; Say("click|" + m.Id); Collapse(); };
         return g;
+    }
+
+    readonly DispatcherTimer cardLeave = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(90) };
+    Older overCard;
+    bool onCard;
+
+    void OverCard(Older m) {
+        int i = older.IndexOf(m);
+        if (!stackOpen || i < 0) return;
+        cardLeave.Stop();
+        onCard = true;
+        if (overCard == m && cardClose.Root.IsHitTestVisible) return;
+        overCard = m;
+        var p = cards[i];
+        double s = Scales[size];
+        cardClose.Layout(p.X + 4 * s - 10 * s, p.Y + 5.5 * s - 10 * s, 20 * s, 20 * s, 10 * s);
+        cardClose.Root.BeginAnimation(OpacityProperty, null);
+        cardClose.Root.Opacity = 0;
+        cardClose.Root.IsHitTestVisible = true;
+        Fade(cardClose.Root, 1, 150);
+    }
+
+    void HideCardClose() {
+        overCard = null;
+        cardClose.Root.IsHitTestVisible = false;
+        Fade(cardClose.Root, 0, 110);
+    }
+
+    /// Takes one older message out: it fades, the ones below move up.
+    void DeleteOlder(Older m) {
+        int i = m == null ? -1 : older.IndexOf(m);
+        if (!stackOpen || i < 0) return;
+        Say("delete|" + m.Id);
+        onCard = false;
+        HideCardClose();
+        var gone = cards[i];
+        older.RemoveAt(i);
+        cards.RemoveAt(i);
+        lastMore = Math.Max(0, lastMore - 1);
+        gone.Root.IsHitTestVisible = false;
+        var both = gone.Root.RenderTransform as TransformGroup;
+        if (both != null && !both.IsFrozen)
+            foreach (var pr in new[] { ScaleTransform.ScaleXProperty, ScaleTransform.ScaleYProperty })
+                both.Children[0].BeginAnimation(pr, new DoubleAnimation(0.92, TimeSpan.FromMilliseconds(180)));
+        var a = new DoubleAnimation(0, TimeSpan.FromMilliseconds(150));
+        a.Completed += (s, e) => below.Children.Remove(gone.Root);
+        gone.Root.BeginAnimation(OpacityProperty, a);
+        if (older.Count == 0) { CloseStack(); ShowControls(); NeedRows(); return; }
+        double up = gone.H + 8 * Scales[size];
+        for (int n = i; n < cards.Count; n++) {
+            var p = cards[n];
+            if (p.Root.Visibility != Visibility.Visible) continue;
+            double y = Math.Round((p.Y - up) * FennLayout.Scale()) / FennLayout.Scale(), from = p.Y - y;
+            p.Layout(p.X, y, p.W, p.H, p.R);
+            var t = p.Root.RenderTransform as TransformGroup;
+            if (t != null && !t.IsFrozen) t.Children[1].BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(from, 0, TimeSpan.FromSeconds(0.6)) { EasingFunction = new SpringEase(0.34, 1, 0.6, 0) });
+        }
+        stackBottom -= up;
+        stackGround.Height = Math.Max(0, stackGround.Height - up);
     }
 
     FrameworkElement RestLine(int n) {
@@ -1562,7 +1639,7 @@ public class Bubble : Window {
         bool glassy = style != "solid";
         SolidColorBrush strong;
         var dim = dark ? B(0xA8, 0xFF, 0xFF, 0xFF) : B(0x99, 0, 0, 0);
-        whenText.Foreground = dim; closeGlyph.Stroke = Ink(0.9);
+        whenText.Foreground = dim; closeGlyph.Stroke = cardCloseGlyph.Stroke = Ink(0.9);
         titleText.Foreground = bodyText.Foreground = strong = Ink(1);
         chevron.Stroke = optionsArrow.Stroke = Ink(0.85);
         ((TextBlock)((StackPanel)optionsBtn.Child).Children[0]).Foreground = Ink(0.9);
@@ -1751,7 +1828,7 @@ public class Bubble : Window {
         if (glassImage == null || glassImage.PixelWidth != w || glassImage.PixelHeight != h) {
             glassImage = new WriteableBitmap(w, h, 96, 96, PixelFormats.Bgr32, null);
             backdrop.Source = glassImage;
-            foreach (var p in new[] { shelfPane, shelf2Pane, menuPane, closePane }) p.Picture();
+            foreach (var p in new[] { shelfPane, shelf2Pane, menuPane, closePane, cardClose }) p.Picture();
             foreach (var p in cards) p.Picture();
         }
         glassImage.WritePixels(new Int32Rect(0, 0, w, Math.Min(h, rows)), px, w * 4, 0);
@@ -1775,6 +1852,7 @@ public class Bubble : Window {
         foreach (var p in cards) p.Look(glassOn, style, 3);
         menuPane.Look(glassOn, style, 1);
         closePane.Look(glassOn, style, 2);
+        cardClose.Look(glassOn, style, 2);
     }
 
     /// Like Apple's: more tint where the text would get hard to read, a lighter
