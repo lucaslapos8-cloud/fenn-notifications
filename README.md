@@ -258,7 +258,7 @@ they have no chat to open).
   rim, refracted with Snell's law at an index of 1.5, a slightly different one
   for red and blue (the faint colour fringe), and a highlight where the rim faces
   the light. `liveglass.cs` feeds it: the app windows behind the bubble through
-  Windows.Graphics.Capture, at most 60 times a second, only while it is out.
+  Windows.Graphics.Capture, at most 90 times a second, only while it is out.
 - **Clicks** go to the app's toast activator (found through its package
   manifest or Start menu shortcut), a protocol link, or a packaged-app launch,
   with the notification's arguments and any reply text. The app's main window

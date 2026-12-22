@@ -464,7 +464,7 @@ public class Bubble : Window {
     const int GrowMs = 520, ShrinkMs = 380, HoverMs = 260;
 
     readonly Border card, closeBtn, sendBtn, replyBox;
-    readonly Grid glassHost, inner, content, mainArea, compact, actionsRow, tintLayers;
+    readonly Grid glassHost, softHost, inner, content, mainArea, compact, actionsRow, tintLayers;
     readonly Canvas backCanvas, shadeHost;
     readonly System.Windows.Shapes.Path shade, shadeRim;
     readonly Effect cardShadow;
@@ -859,9 +859,11 @@ public class Bubble : Window {
         inner = new Grid { ClipToBounds = true };
         card.Child = inner;
         backCanvas = new Canvas { ClipToBounds = true };
-        backdrop = new Image { Stretch = Stretch.Fill, Effect = new BlurEffect { Radius = 10, KernelType = KernelType.Gaussian } };
+        backdrop = new Image { Stretch = Stretch.Fill, Effect = photoBlur };
         RenderOptions.SetBitmapScalingMode(backdrop, BitmapScalingMode.HighQuality);
-        backCanvas.Children.Add(backdrop);
+        softHost = new Grid();
+        softHost.Children.Add(backdrop);
+        backCanvas.Children.Add(softHost);
         glassHost = new Grid();  // an effect is applied before its own element's clip: the glass needs the clipped picture
         glassHost.Children.Add(backCanvas);
         inner.Children.Add(glassHost);
@@ -1084,7 +1086,9 @@ public class Bubble : Window {
         glassHost.Effect = glassOn ? glass : null;
         tintLayers.Visibility = glassOn ? Visibility.Collapsed : Visibility.Visible;
         backCanvas.Visibility = glassy ? Visibility.Visible : Visibility.Collapsed;
-        ((BlurEffect)backdrop.Effect).Radius = style == "tinted" ? 40 : glassOn ? GlassBlur : 26;
+        backdrop.Effect = glassOn ? (Effect)softX : photoBlur;
+        softHost.Effect = glassOn ? softY : null;
+        photoBlur.Radius = style == "tinted" ? 40 : 26;
         sheen.Visibility = glassy && !glassOn ? Visibility.Visible : Visibility.Collapsed;
         if (!glassy) {
             tintBase.Background = dark ? B(0xFF, 0, 0, 0) : B(0xFF, 0xF7, 0xF7, 0xFA);  // true black: OLED pixels are off
@@ -1167,8 +1171,12 @@ public class Bubble : Window {
         // the heavy blur never pulls in transparency at the edges.
         backdrop.Width = Width + padX * 2;
         backdrop.Height = Height + padY * 2;
-        Canvas.SetLeft(backdrop, -CardLeft() - line - padX);
-        Canvas.SetTop(backdrop, -line - padY);
+        if (glassOn) {
+            softX.SetValue(SoftEffect.StepProperty, new Point(GlassBlur / 3 / backdrop.Width, 0));
+            softY.SetValue(SoftEffect.StepProperty, new Point(0, GlassBlur / 3 / backdrop.Height));
+        }
+        Canvas.SetLeft(softHost, -CardLeft() - line - padX);
+        Canvas.SetTop(softHost, -line - padY);
         if (live) ShapeShade();
     }
 
@@ -1178,19 +1186,22 @@ public class Bubble : Window {
     // photo and, on Windows 11, goes on with live pictures of the windows (liveglass.cs).
     bool glassOn, liveGlass;
     GlassEffect glass;
+    SoftEffect softX, softY;
+    readonly BlurEffect photoBlur = new BlurEffect { Radius = 26, KernelType = KernelType.Gaussian };
     readonly DropShadowEffect glassShadow = new DropShadowEffect { BlurRadius = 26, ShadowDepth = 5, Direction = 270, Opacity = 0.4, Color = Colors.Black };
-    const double GlassBlur = 8;
-    const int GlassPad = 14;       // half pixels
+    const double GlassBlur = 3.2;  // DIPs (standard deviation)
+    const int GlassPad = 24;       // pixels of repeated edge around the picture, for the blur
     byte[] glassPhoto, glassNext;  // the newest live picture, until the UI thread takes it
     int glassTurn;
     double glassLight = 0.5, glassTinted = -1;
+    DateTime glassSeen;
     WriteableBitmap glassImage;
     readonly object glassLock = new object();
 
     /// Whether this bubble gets the refracting glass (its shader may not be compiled yet).
     void PickGlass() {
         bool on = style == "glass" && GlassEffect.Usable;
-        if (on && glass == null) { try { glass = new GlassEffect(); } catch { on = false; } }
+        if (on && glass == null) { try { softX = new SoftEffect(); softY = new SoftEffect(); glass = new GlassEffect(); } catch { on = false; } }
         if (on == glassOn) return;
         glassOn = on;
         glassTinted = -1;
@@ -1205,56 +1216,58 @@ public class Bubble : Window {
         }
         glassImage.WritePixels(new Int32Rect(0, 0, w, h), px, w * 4, 0);
         // How bright it is behind the card.
-        double s = Width / (w - 2 * GlassPad), sum = 0;
-        int n = 0, x0 = GlassPad + (int)(CardLeft() / s), x1 = Math.Min(w, x0 + (int)(card.ActualWidth / s)), y1 = Math.Min(h, GlassPad + (int)(card.ActualHeight / s));
-        for (int y = GlassPad; y < y1; y += 4)
-            for (int x = x0; x < x1; x += 4) {
+        double s = Width / (w - 2 * GlassPad), sum = 0, wide = Math.Min(Wide, Width - 2 * Pad);  // the same part while it grows
+        int n = 0, x0 = GlassPad + (int)(LeftFor(wide) / s), x1 = Math.Min(w, x0 + (int)(wide / s)), y1 = Math.Min(h, GlassPad + (int)(96 / s));
+        for (int y = GlassPad; y < y1; y += 6)
+            for (int x = x0; x < x1; x += 6) {
                 int i = (y * w + x) * 4;
                 sum += px[i] * 0.0722 + px[i + 1] * 0.7152 + px[i + 2] * 0.2126;
                 n++;
             }
-        if (n > 0) glassLight = sum / n / 255;
+        // Slowly: lines of text passing by must not make the whole bubble pulse.
+        double light = n > 0 ? sum / n / 255 : glassLight, since = (DateTime.UtcNow - glassSeen).TotalSeconds;
+        glassLight = liveGlass ? glassLight + (light - glassLight) * (1 - Math.Exp(-Math.Min(since, 0.1) / 0.25)) : light;
+        glassSeen = DateTime.UtcNow;
         TintGlass(liveGlass);
     }
 
     /// Like Apple's: more tint where the text would get hard to read, a lighter
     /// shadow over something bright and even.
     void TintGlass(bool smooth) {
-        if (glass == null || Math.Abs(glassLight - glassTinted) < 0.04) return;
+        if (glass == null || Math.Abs(glassLight - glassTinted) < 0.07) return;
         glassTinted = glassLight;
         var to = dark ? new Point4D(0.045, 0.05, 0.07, 0.30 + 0.32 * glassLight) : new Point4D(1, 1, 1, 0.66 - 0.24 * glassLight);
-        var time = TimeSpan.FromMilliseconds(smooth ? 260 : 0);
+        var time = TimeSpan.FromMilliseconds(smooth ? 450 : 0);
         glass.Colour(to);
         glass.BeginAnimation(GlassEffect.TintAmountProperty, new DoubleAnimation(to.W, time));
         glassShadow.BeginAnimation(DropShadowEffect.OpacityProperty, new DoubleAnimation(0.5 - 0.18 * glassLight, time));
     }
 
-    /// The photo, from full-size pixels to half size with repeated edges around.
-    static byte[] Halve(byte[] src, int w, int h, int pad, out int pw, out int ph) {
-        int hw = Math.Max(1, w / 2), hh = Math.Max(1, h / 2);
-        pw = hw + pad * 2; ph = hh + pad * 2;
+    /// The photo with its edge pixels repeated around it.
+    static byte[] Padded(byte[] src, int w, int h, int pad) {
+        int pw = w + pad * 2, ph = h + pad * 2;
         var d = new byte[pw * ph * 4];
         for (int y = 0; y < ph; y++) {
-            int sy = Math.Max(0, Math.Min(hh - 1, y - pad)) * 2 * w * 4;
-            for (int x = 0; x < pw; x++) {
-                int a = sy + Math.Max(0, Math.Min(hw - 1, x - pad)) * 8, o = (y * pw + x) * 4;
-                for (int c = 0; c < 3; c++) d[o + c] = (byte)((src[a + c] + src[a + 4 + c] + src[a + w * 4 + c] + src[a + w * 4 + 4 + c]) >> 2);
+            int from = Math.Max(0, Math.Min(h - 1, y - pad)) * w * 4, to = y * pw * 4;
+            Buffer.BlockCopy(src, from, d, to + pad * 4, w * 4);
+            for (int x = 0; x < pad; x++) {
+                Buffer.BlockCopy(src, from, d, to + x * 4, 4);
+                Buffer.BlockCopy(src, from + (w - 1) * 4, d, to + (pad + w + x) * 4, 4);
             }
         }
         return d;
     }
 
     void GlassPhoto(System.Drawing.Bitmap full) {
-        int w = full.Width, h = full.Height, pw, ph;
+        int w = full.Width, h = full.Height;
         var bits = full.LockBits(new System.Drawing.Rectangle(0, 0, w, h), System.Drawing.Imaging.ImageLockMode.ReadOnly, System.Drawing.Imaging.PixelFormat.Format32bppRgb);
         glassPhoto = new byte[w * h * 4];
         try { Marshal.Copy(bits.Scan0, glassPhoto, 0, glassPhoto.Length); } finally { full.UnlockBits(bits); }
-        var px = Halve(glassPhoto, w, h, GlassPad, out pw, out ph);
-        padX = GlassPad * Width / (w / 2);
-        padY = GlassPad * Height / (h / 2);
+        padX = GlassPad * Width / w;
+        padY = GlassPad * Height / h;
         glassImage = null;
         glassTinted = -1;
-        GlassPicture(px, pw, ph);
+        GlassPicture(Padded(glassPhoto, w, h, GlassPad), w + GlassPad * 2, h + GlassPad * 2);
     }
 
     void GlassLive() {
@@ -1819,14 +1832,19 @@ public class GlassEffect : ShaderEffect {
 
     public static void Compile(string file) {
         var src = File.ReadAllBytes(file);
+        SoftEffect.Code = Build(src, "soft");
+        code = Build(src, "main");
+    }
+
+    static byte[] Build(byte[] src, string entry) {
         IntPtr blob, err;
-        int hr = D3DCompile(src, new IntPtr(src.Length), null, IntPtr.Zero, IntPtr.Zero, "main", "ps_3_0", 1 << 15, 0, out blob, out err);
+        int hr = D3DCompile(src, new IntPtr(src.Length), null, IntPtr.Zero, IntPtr.Zero, entry, "ps_3_0", 1 << 15, 0, out blob, out err);
         if (hr < 0) throw new Exception("glass.hlsl: " + (err == IntPtr.Zero ? hr.ToString("X") : Marshal.PtrToStringAnsi(Call(err, 3))));
         var c = new byte[Call(blob, 4).ToInt64()];
         Marshal.Copy(Call(blob, 3), c, 0, c.Length);
         Marshal.Release(blob);
         if (err != IntPtr.Zero) Marshal.Release(err);
-        code = c;
+        return c;
     }
 
     /// Needs a graphics card WPF can use; without one Glass keeps its simple look.
@@ -1858,6 +1876,22 @@ public class GlassEffect : ShaderEffect {
         SetValue(SizeProperty, new Point(w, h));
         SetValue(ShapeProperty, new Point4D(r, rim, rim * 3.6, ears > 0 ? 60 : 0));
         SetValue(SideProperty, new Point4D(ears, 0, 0, 0));
+    }
+}
+
+// One direction of the glass's blur (glass.hlsl, soft). WPF's own BlurEffect skips
+// pixels to be quick, so text moving behind the bubble made all of it flicker.
+public class SoftEffect : ShaderEffect {
+    public static volatile byte[] Code;
+    static readonly DependencyProperty BackProperty = RegisterPixelShaderSamplerProperty("Back", typeof(SoftEffect), 0);
+    public static readonly DependencyProperty StepProperty = DependencyProperty.Register("Step", typeof(Point), typeof(SoftEffect),
+        new UIPropertyMetadata(new Point(), PixelShaderConstantCallback(0)));
+    public SoftEffect() {
+        var ps = new PixelShader();
+        ps.SetStreamSource(new MemoryStream(Code));
+        PixelShader = ps;
+        UpdateShaderValue(BackProperty);
+        UpdateShaderValue(StepProperty);
     }
 }
 

@@ -8,6 +8,7 @@ float4 Side    : register(c2);   // x: inset of the glass left and right (the no
 float4 Optics  : register(c3);   // refractive index, its spread over red..blue, highlight strength, saturation
 float4 Tint    : register(c4);   // colour
 float TintAmount : register(c5);
+static const float RimSoft = 14;  // DIPs, at the very edge
 
 // Distance to the edge (negative inside) of a rounded rectangle.
 float Edge(float2 p, float2 half_, float r) {
@@ -45,8 +46,17 @@ float4 main(float2 uv : TEXCOORD) : COLOR {
     float depth = Shape.z * (0.35 + 0.65 * height);
     float3 n = Optics.x + Optics.y * float3(-1, 0, 1);
     float3 far_ = t < 1 ? float3(Bend(slope, depth, n.r), Bend(slope, depth, n.g), Bend(slope, depth, n.b)) : 0;
+    // Close to the edge the rim squeezes a wide strip of what is behind it into a few
+    // pixels. Reading single points of that strip draws hard lines all around: each pixel
+    // averages its part of it instead.
     float2 to = dir / Size;
-    float3 col = float3(tex2D(Back, uv - to * far_.r).r, tex2D(Back, uv - to * far_.g).g, tex2D(Back, uv - to * far_.b).b);
+    float wide = RimSoft * smoothstep(0, 1, k);
+    float3 col = 0;
+    for (int i = -4; i <= 4; i++) {
+        float3 at = max(far_ + wide * i / 4.0, -max(-d, 0));
+        col += float3(tex2Dlod(Back, float4(uv - to * at.r, 0, 0)).r, tex2Dlod(Back, float4(uv - to * at.g, 0, 0)).g, tex2Dlod(Back, float4(uv - to * at.b, 0, 0)).b)
+             * (5 - abs(i)) / 25.0;
+    }
 
     float l = dot(col, float3(0.2126, 0.7152, 0.0722));
     col = saturate(lerp(l, col, Optics.w));
@@ -63,4 +73,18 @@ float4 main(float2 uv : TEXCOORD) : COLOR {
     float3 light = lerp(1, raw, 0.35);
     col += light * Optics.z * (rim * (0.16 + 0.84 * lit) + glow * 0.16 * lit);
     return float4(saturate(col), 1);
+}
+
+// One direction of a Gaussian blur: a sample every third of its standard deviation, so
+// nothing falls between them. `Step` is that distance, in texture coordinates.
+float2 Step : register(c0);
+float4 soft(float2 uv : TEXCOORD) : COLOR {
+    float3 sum = 0;
+    float all = 0;
+    for (int i = -8; i <= 8; i++) {
+        float w = exp(-i * i / 18.0);
+        sum += tex2Dlod(Back, float4(uv + Step * i, 0, 0)).rgb * w;
+        all += w;
+    }
+    return float4(sum / all, 1);
 }

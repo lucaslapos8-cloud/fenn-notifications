@@ -1,7 +1,7 @@
 // The live picture behind the Glass bubble (Windows 11). Bending light needs the
 // real pixels behind the bubble, so the app windows under it are captured with
 // Windows.Graphics.Capture while it is out. Only the strip behind the bubble is
-// ever read back, at half size, kept in memory and replaced by the next one.
+// ever read back, kept in memory and replaced by the next one.
 // The windows are captured, not the screen: the bubble isn't in its own glass,
 // and it still shows in screenshots.
 //
@@ -38,13 +38,11 @@ static class Gpu {
     [DllImport("d3d11.dll")] static extern int D3D11CreateDevice(IntPtr adapter, int driverType, IntPtr software, uint flags, IntPtr levels, uint nLevels, uint sdk, out IntPtr device, out int level, out IntPtr context);
     [DllImport("d3d11.dll")] static extern int CreateDirect3D11DeviceFromDXGIDevice(IntPtr dxgiDevice, out IntPtr inspectable);
     [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int CreateTextureFn(IntPtr self, ref TEX2D d, IntPtr init, out IntPtr tex);
-    [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int CreateViewFn(IntPtr self, IntPtr res, IntPtr desc, out IntPtr view);
     [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate void CopyFn(IntPtr self, IntPtr dst, uint dstSub, uint x, uint y, uint z, IntPtr src, uint srcSub, ref BOX box);
     [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate void CopyAllFn(IntPtr self, IntPtr dst, uint dstSub, uint x, uint y, uint z, IntPtr src, uint srcSub, IntPtr box);
     [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int MapFn(IntPtr self, IntPtr res, uint sub, uint type, uint flags, out MAPPED m);
     [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate void UnmapFn(IntPtr self, IntPtr res, uint sub);
     [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate void UpdateFn(IntPtr self, IntPtr res, uint sub, IntPtr box, byte[] data, uint row, uint depth);
-    [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate void MipsFn(IntPtr self, IntPtr view);
     [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate void DescFn(IntPtr self, out TEX2D d);
     [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int ProtectFn(IntPtr self, int on);
     static T Fn<T>(IntPtr obj, int i) where T : class {
@@ -52,7 +50,7 @@ static class Gpu {
     }
 
     static IntPtr dev, ctx;
-    static CopyFn copy; static CopyAllFn copyAll; static MapFn map; static UnmapFn unmap; static MipsFn mips; static UpdateFn update;
+    static CopyFn copy; static CopyAllFn copyAll; static MapFn map; static UnmapFn unmap; static UpdateFn update;
     public static WDX.Direct3D11.IDirect3DDevice Device;
     public static readonly object Lock = new object();  // the device context takes one caller at a time
 
@@ -74,7 +72,7 @@ static class Gpu {
         Marshal.Release(dxgi);
         Marshal.ThrowExceptionForHR(hr);
         copy = Fn<CopyFn>(ctx, 46); copyAll = Fn<CopyAllFn>(ctx, 46); map = Fn<MapFn>(ctx, 14); unmap = Fn<UnmapFn>(ctx, 15);
-        update = Fn<UpdateFn>(ctx, 48); mips = Fn<MipsFn>(ctx, 54);
+        update = Fn<UpdateFn>(ctx, 48);
         Device = (WDX.Direct3D11.IDirect3DDevice)Marshal.GetObjectForIUnknown(insp);
         Marshal.Release(insp);
     }
@@ -95,16 +93,10 @@ static class Gpu {
         Marshal.ThrowExceptionForHR(Fn<CreateTextureFn>(dev, 5)(dev, ref d, IntPtr.Zero, out t));
         return t;
     }
-    public static IntPtr View(IntPtr tex) {
-        IntPtr v;
-        Marshal.ThrowExceptionForHR(Fn<CreateViewFn>(dev, 7)(dev, tex, IntPtr.Zero, out v));
-        return v;
-    }
     public static TEX2D Desc(IntPtr tex) { TEX2D d; Fn<DescFn>(tex, 10)(tex, out d); return d; }
     public static void Copy(IntPtr dst, int x, int y, IntPtr src, BOX box) { copy(ctx, dst, 0, (uint)x, (uint)y, 0, src, 0, ref box); }
     public static void CopyAll(IntPtr dst, IntPtr src, uint srcSub) { copyAll(ctx, dst, 0, 0, 0, 0, src, srcSub, IntPtr.Zero); }
     public static void Fill(IntPtr tex, byte[] px, int row) { update(ctx, tex, 0, IntPtr.Zero, px, (uint)row, 0); }
-    public static void Mips(IntPtr view) { mips(ctx, view); }
     public static void Map(IntPtr tex, out MAPPED m) { Marshal.ThrowExceptionForHR(map(ctx, tex, 0, 1, 0, out m)); }
     public static void Unmap(IntPtr tex) { unmap(ctx, tex, 0); }
     public static void Free(ref IntPtr p) { if (p != IntPtr.Zero) Marshal.Release(p); p = IntPtr.Zero; }
@@ -146,7 +138,8 @@ sealed class Layer {
                 using (var frame = p.TryGetNextFrame()) {
                     if (frame == null) return;
                     var cs = frame.ContentSize;
-                    var access = (IDirect3DDxgiInterfaceAccess)(object)frame.Surface;
+                    object surface = frame.Surface;
+                    var access = (IDirect3DDxgiInterfaceAccess)surface;
                     Guid id = new Guid("6f15aaf2-d208-4e89-9ab4-489535d34f9c");
                     IntPtr tex = access.GetInterface(ref id);
                     try {
@@ -157,7 +150,10 @@ sealed class Layer {
                             Tex = Gpu.Texture(W, H, 1, 0, 0x8, 0, 0);
                         }
                         Gpu.CopyAll(Tex, tex, 0);
-                    } finally { Marshal.Release(tex); }
+                    } finally {
+                        Marshal.Release(tex);
+                        Marshal.ReleaseComObject(surface);  // or it holds on to the picture until .NET cleans up
+                    }
                     if (cs.Width != size.Width || cs.Height != size.Height) {
                         size = cs;
                         pool.Recreate(Gpu.Device, WDX.DirectXPixelFormat.B8G8R8A8UIntNormalized, 2, size);
@@ -188,13 +184,13 @@ public static class LiveGlass {
     [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h, int a, out RECT r, int size);
     [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h, int a, out int v, int size);
 
-    const int MaxLayers = 3, FrameMs = 15, LookMs = 200;
+    const int MaxLayers = 3, FrameMs = 11, LookMs = 200;
 
     static Session current;
 
     /// Starts sending pictures of what is behind the rectangle (screen pixels), first
     /// `photo` (BGRA, taken before the bubble showed) and then the live windows over it.
-    /// `picture` gets half-size BGRA pixels with `pad` repeated edge pixels around, on a worker thread.
+    /// `picture` gets BGRA pixels with `pad` repeated edge pixels around, on a worker thread.
     public static void Start(int x, int y, int w, int h, int pad, byte[] photo, int fennPid, Action<byte[], int, int> picture, Action<string> failed) {
         Stop();
         var s = new Session { X = x, Y = y, W = w, H = h, Pad = pad, Photo = photo, FennPid = (uint)fennPid, Picture = picture, Failed = failed };
@@ -223,7 +219,10 @@ public static class LiveGlass {
         readonly uint me = (uint)System.Diagnostics.Process.GetCurrentProcess().Id;
         List<Layer> layers = new List<Layer>();        // the top one first
         readonly HashSet<IntPtr> refused = new HashSet<IntPtr>();
-        IntPtr basis, stage, stageView, read;
+        IntPtr basis, read;
+        // A megabyte each: used in turn, so the bubble is long done with one when it comes around.
+        static readonly byte[][] ring = new byte[4][];
+        int turn;
 
         public void Run() {
             try {
@@ -231,9 +230,7 @@ public static class LiveGlass {
                     Gpu.Init();
                     basis = Gpu.Texture(W, H, 1, 0, 0x8, 0, 0);
                     Gpu.Fill(basis, Photo, W * 4);
-                    stage = Gpu.Texture(W, H, 2, 0, 0x8 | 0x20, 0, 0x1);  // the GPU halves it (mipmap)
-                    stageView = Gpu.View(stage);
-                    read = Gpu.Texture(Math.Max(1, W / 2), Math.Max(1, H / 2), 1, 3, 0, 0x20000, 0);
+                    read = Gpu.Texture(W, H, 1, 3, 0, 0x20000, 0);
                 }
                 Photo = null;
                 var clock = System.Diagnostics.Stopwatch.StartNew();
@@ -243,22 +240,26 @@ public static class LiveGlass {
                     if (clock.ElapsedMilliseconds - looked >= LookMs) { Look(); looked = clock.ElapsedMilliseconds; }
                     string now = Places();
                     if (now != where) { where = now; dirty = true; }  // a window moved
-                    if (dirty || late) {
+                    // In step with the app's frames, every second or third one on fast screens.
+                    if ((dirty || late) && clock.ElapsedMilliseconds - drawn >= FrameMs) {
                         dirty = late = false;
                         drawn = clock.ElapsedMilliseconds;
                         Compose();
                     }
-                    Wake.WaitOne(30);
-                    int rest = (int)(FrameMs - (clock.ElapsedMilliseconds - drawn));  // at most ~60 pictures a second
-                    if (rest > 0 && !Stopped) Thread.Sleep(rest);
+                    Wake.WaitOne(dirty ? 5 : 30);
                 }
             } catch (Exception e) {
                 broken = true;
                 if (!Stopped) Failed(e.GetType().Name + " " + e.Message);
             } finally {
                 foreach (var l in layers) l.Dispose();
-                lock (Gpu.Lock) { Gpu.Free(ref basis); Gpu.Free(ref stageView); Gpu.Free(ref stage); Gpu.Free(ref read); }
+                lock (Gpu.Lock) { Gpu.Free(ref basis); Gpu.Free(ref read); }
                 if (broken) Gpu.Forget();
+                // Little is allocated, so .NET would let the captures of many bubbles pile up.
+                layers.Clear();
+                Photo = null;
+                Thread.Sleep(400);
+                if (current == null) { GC.Collect(); GC.WaitForPendingFinalizers(); GC.Collect(); }
             }
         }
 
@@ -311,12 +312,14 @@ public static class LiveGlass {
         }
 
         void Compose() {
-            int w = Math.Max(1, W / 2), h = Math.Max(1, H / 2), pw = w + Pad * 2, ph = h + Pad * 2;
-            var px = new byte[pw * ph * 4];
+            int w = W, h = H, pw = w + Pad * 2, ph = h + Pad * 2;
+            turn = (turn + 1) % ring.Length;
+            var px = ring[turn];
+            if (px == null || px.Length != pw * ph * 4) px = ring[turn] = new byte[pw * ph * 4];
             lock (Gpu.Lock) {
                 // A window's first frame is on the way: no half pictures. One that never sends any is left out.
                 foreach (var l in layers) if (l.Tex == IntPtr.Zero && l.Age.ElapsedMilliseconds < 250) { late = true; return; }
-                Gpu.Copy(stage, 0, 0, basis, new BOX { R = (uint)W, B = (uint)H, Back = 1 });
+                Gpu.Copy(read, 0, 0, basis, new BOX { R = (uint)W, B = (uint)H, Back = 1 });
                 for (int i = layers.Count - 1; i >= 0; i--) {
                     var l = layers[i];
                     RECT r;
@@ -324,10 +327,8 @@ public static class LiveGlass {
                     int x0 = Math.Max(X, r.L), y0 = Math.Max(Y, r.T), x1 = Math.Min(X + W, r.L + l.W), y1 = Math.Min(Y + H, r.T + l.H);
                     x1 = Math.Min(x1, r.R); y1 = Math.Min(y1, r.B);
                     if (x1 <= x0 || y1 <= y0) continue;
-                    Gpu.Copy(stage, x0 - X, y0 - Y, l.Tex, new BOX { L = (uint)(x0 - r.L), T = (uint)(y0 - r.T), R = (uint)(x1 - r.L), B = (uint)(y1 - r.T), Back = 1 });
+                    Gpu.Copy(read, x0 - X, y0 - Y, l.Tex, new BOX { L = (uint)(x0 - r.L), T = (uint)(y0 - r.T), R = (uint)(x1 - r.L), B = (uint)(y1 - r.T), Back = 1 });
                 }
-                Gpu.Mips(stageView);
-                Gpu.CopyAll(read, stage, 1);
                 MAPPED m;
                 Gpu.Map(read, out m);
                 for (int y = 0; y < h; y++)
