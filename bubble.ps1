@@ -456,12 +456,30 @@ public static class QuickSwitcher {
     const string BIDI = "[\u200e\u200f\u202a-\u202e\u2066-\u2069]";
 }
 
+/// A damped spring as an easing: from 0 to 1 over `seconds`, starting at speed `v`.
+public class SpringEase : EasingFunctionBase {
+    static DependencyProperty Reg(string n) { return DependencyProperty.Register(n, typeof(double), typeof(SpringEase)); }
+    static readonly DependencyProperty ResponseProperty = Reg("Response"), DampingProperty = Reg("Damping"), SecondsProperty = Reg("Seconds"), SpeedProperty = Reg("Speed");
+    public SpringEase() { EasingMode = EasingMode.EaseIn; }  // as it is, not mirrored
+    public SpringEase(double response, double damping, double seconds, double speed) : this() {
+        SetValue(ResponseProperty, response); SetValue(DampingProperty, damping); SetValue(SecondsProperty, seconds); SetValue(SpeedProperty, speed);
+    }
+    protected override Freezable CreateInstanceCore() { return new SpringEase(); }
+    protected override double EaseInCore(double part) {
+        if (part >= 1) return 1;
+        double t = part * (double)GetValue(SecondsProperty), w = 2 * Math.PI / (double)GetValue(ResponseProperty), z = (double)GetValue(DampingProperty), v = (double)GetValue(SpeedProperty);
+        if (z >= 1) return 1 - Math.Exp(-w * t) * (1 + (w - v) * t);
+        double wd = w * Math.Sqrt(1 - z * z);
+        return 1 - Math.Exp(-z * w * t) * (Math.Cos(wd * t) + (z * w - v) / wd * Math.Sin(wd * t));
+    }
+}
+
 public class Bubble : Window {
     // Device-independent pixels. The pill matches Fenn's collapsed notch.
     const double PillW = FennLayout.PillW, PillH = FennLayout.PillH, Wide = 400, CompactW = 340, Pad = 34;
     // Size 0 is the compact, pill-high bubble; 1..4 scale the full bubble.
     static readonly double[] Scales = { 0.85, 0.85, 1.0, 1.15, 1.3 };
-    const int GrowMs = 520, ShrinkMs = 380, HoverMs = 260;
+    const int GrowMs = 520, ShrinkMs = 380;
 
     readonly Border card, closeBtn, sendBtn, replyBox;
     readonly Grid glassHost, softHost, inner, content, mainArea, compact, actionsRow, tintLayers;
@@ -645,8 +663,8 @@ public class Bubble : Window {
                 Say("mute|" + current + "|" + mode);
                 muteLabel.Text = mode == "off" ? "Mute for" : "Muted";
                 BuildMuteMenu(mode != "off");
-                muteRow.Visibility = Visibility.Collapsed;
-                Relayout(HoverMs);
+                muteOpen = false;
+                Relayout();
                 collapseAt = DateTime.Now.AddSeconds(1.2);
             });
             pill.Margin = new Thickness(6, 6, 0, 0);
@@ -655,8 +673,8 @@ public class Bubble : Window {
     }
 
     void ToggleMuteMenu() {
-        muteRow.Visibility = muteRow.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible;
-        Relayout(HoverMs);
+        muteOpen = !muteOpen;
+        Relayout();
     }
 
     public Marker marker;
@@ -1009,22 +1027,13 @@ public class Bubble : Window {
 
         ApplyTheme();
 
-        card.MouseEnter += (s, e) => {
-            hovering = true;
-            Fade(closeBtn, 0.85, 120);
-            if (expanded && !collapsing && (hasExtras || size == 0) && !hoverOpen) { hoverOpen = true; Relayout(HoverMs); }
-        };
-        card.MouseLeave += (s, e) => {
-            hovering = false;
-            Fade(closeBtn, 0, 160);
-            if (collapseAt < DateTime.Now.AddSeconds(1.5)) collapseAt = DateTime.Now.AddSeconds(1.5);
-            if (!pinned && hoverOpen && !typing && reply.Text.Length == 0 && expanded && !collapsing) { hoverOpen = false; Relayout(HoverMs); }
-        };
+        card.MouseEnter += (s, e) => HoverIn();
+        card.MouseLeave += (s, e) => HoverOut();
         card.MouseRightButtonUp += (s, e) => Dismiss();
         Deactivated += (s, e) => {
             typing = false;
             NoActivate(true);
-            if (!pinned && !hovering && hoverOpen && reply.Text.Length == 0 && expanded && !collapsing) { hoverOpen = false; Relayout(HoverMs); }
+            if (!pinned && !hovering && hoverOpen && reply.Text.Length == 0 && expanded && !collapsing) { hoverOpen = false; Relayout(); }
         };
 
         tick = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
@@ -1046,6 +1055,19 @@ public class Bubble : Window {
             if (marker != null) marker.KeepOnTop();
             if (IsVisible) KeepOnTop();
         };
+    }
+
+    void HoverIn() {
+        hovering = true;
+        Fade(closeBtn, 0.85, 120);
+        if (expanded && !collapsing && (hasExtras || size == 0) && !hoverOpen) { hoverOpen = true; Relayout(); }
+    }
+
+    void HoverOut() {
+        hovering = false;
+        Fade(closeBtn, 0, 160);
+        if (collapseAt < DateTime.Now.AddSeconds(1.5)) collapseAt = DateTime.Now.AddSeconds(1.5);
+        if (!pinned && hoverOpen && !typing && reply.Text.Length == 0 && expanded && !collapsing) { hoverOpen = false; Relayout(); }
     }
 
     // ------------------------------------------------------------------ window bits
@@ -1415,11 +1437,14 @@ public class Bubble : Window {
 
     bool FullLayout { get { return size != 0 || hoverOpen; } }
 
+    bool muteOpen, actionsShown, muteShown, fullShown = true;
+
     Size Target() {
-        if (!hoverOpen && muteRow != null) muteRow.Visibility = Visibility.Collapsed;
+        if (!hoverOpen) muteOpen = false;
         if (!FullLayout) return new Size(CompactW + 2 * EarW, PillH);
         double s = Scales[size];
         actionsRow.Visibility = hoverOpen && hasExtras ? Visibility.Visible : Visibility.Collapsed;
+        muteRow.Visibility = muteOpen ? Visibility.Visible : Visibility.Collapsed;
         content.LayoutTransform = new ScaleTransform(s, s);
         UpdateLayout();  // a changed text only reaches the measurements above it here
         content.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
@@ -1427,21 +1452,63 @@ public class Bubble : Window {
     }
 
     void ShowLayout() {
-        bool full = FullLayout;
-        content.Visibility = full ? Visibility.Visible : Visibility.Collapsed;
-        compact.Visibility = full ? Visibility.Collapsed : Visibility.Visible;
+        fullShown = FullLayout;
+        content.Visibility = fullShown ? Visibility.Visible : Visibility.Collapsed;
+        compact.Visibility = fullShown ? Visibility.Collapsed : Visibility.Visible;
+        content.IsHitTestVisible = compact.IsHitTestVisible = true;
     }
 
-    void Relayout(int ms) {
-        bool wasFull = content.Visibility == Visibility.Visible;
-        ShowLayout();
+    /// Hover, leave, the mute menu: the card springs to its new size and what is in it
+    /// comes and goes with it.
+    void Relayout() {
+        double before = card.ActualHeight;
+        if (FullLayout) content.Visibility = Visibility.Visible;
         var t = Target();
-        Grow(card, t.Width, t.Height, ms, new CubicEase { EasingMode = EasingMode.EaseOut });
-        if (wasFull != FullLayout) {
-            UIElement shown = FullLayout ? (UIElement)content : compact;
-            shown.Opacity = 0;
-            Fade(shown, 1, 200, 60);
-        }
+        bool grows = t.Height > before;
+        // Opening has a hint of bounce; closing just settles, so it never cuts into the text.
+        Spring(t.Width, t.Height, grows ? 0.42 : 0.38, grows ? 0.8 : 1);
+        ShowRows(true);
+        if (fullShown == FullLayout) return;
+        fullShown = FullLayout;
+        UIElement now = fullShown ? (UIElement)content : compact, old = fullShown ? (UIElement)compact : content;
+        now.Visibility = Visibility.Visible;
+        now.IsHitTestVisible = true;
+        old.IsHitTestVisible = false;
+        Fade(now, 1, 220, 50);
+        FadeAway(old, 130, () => old != (fullShown ? (UIElement)content : compact));
+    }
+
+    /// The buttons and the mute menu, after Target() measured with or without them.
+    void ShowRows(bool smooth) {
+        ShowRow(actionsRow, hoverOpen && hasExtras, ref actionsShown, smooth, () => !(hoverOpen && hasExtras));
+        ShowRow(muteRow, muteOpen, ref muteShown, smooth, () => !muteOpen);
+    }
+
+    void ShowRow(FrameworkElement row, bool show, ref bool shown, bool smooth, Func<bool> gone) {
+        bool was = shown;
+        shown = show;
+        row.IsHitTestVisible = show;
+        if (show) {
+            var move = row.RenderTransform as TranslateTransform;
+            if (move == null || move.IsFrozen) row.RenderTransform = move = new TranslateTransform();
+            if (!smooth) {
+                row.BeginAnimation(OpacityProperty, null); row.Opacity = 1;
+                move.BeginAnimation(TranslateTransform.YProperty, null); move.Y = 0;
+                return;
+            }
+            if (!was && row.Opacity > 0.99) { row.BeginAnimation(OpacityProperty, null); row.Opacity = 0; }
+            Fade(row, 1, 240, was ? 0 : 50);
+            if (!was) move.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(-10, 0, TimeSpan.FromSeconds(0.7)) { EasingFunction = new SpringEase(0.42, 0.85, 0.7, 0) });
+        } else if (was && smooth && FullLayout) {
+            row.Visibility = Visibility.Visible;  // still there while the card closes over it
+            FadeAway(row, 140, gone);
+        } else row.Visibility = Visibility.Collapsed;
+    }
+
+    static void FadeAway(UIElement el, int ms, Func<bool> gone) {
+        var a = new DoubleAnimation(0, TimeSpan.FromMilliseconds(ms)) { EasingFunction = new QuadraticEase { EasingMode = EasingMode.EaseOut } };
+        a.Completed += (s, e) => { if (gone()) el.Visibility = Visibility.Collapsed; };
+        el.BeginAnimation(OpacityProperty, a);
     }
 
     // ------------------------------------------------------------------ show / hide
@@ -1499,7 +1566,7 @@ public class Bubble : Window {
         Grid.SetColumnSpan(buttons, own ? 3 : 1);
         buttons.HorizontalAlignment = own ? HorizontalAlignment.Left : HorizontalAlignment.Stretch;
         buttons.Margin = own ? new Thickness(-6, 8, 0, 0) : new Thickness(0);
-        muteRow.Visibility = Visibility.Collapsed;
+        muteOpen = false;
         hasExtras = true;
         collapseAt = DateTime.Now.AddSeconds(Math.Max(2, seconds));
 
@@ -1508,7 +1575,8 @@ public class Bubble : Window {
             hoverOpen = pinned || hoverOpen;
             ShowLayout();
             var t2 = Target();
-            Grow(card, t2.Width, t2.Height, 300, new BackEase { Amplitude = 0.5, EasingMode = EasingMode.EaseOut });
+            Spring(t2.Width, t2.Height, 0.42, 0.72);
+            ShowRows(true);
             UIElement shown = FullLayout ? (UIElement)content : compact;
             shown.Opacity = 0.15;
             Fade(shown, 1, 220);
@@ -1534,7 +1602,9 @@ public class Bubble : Window {
         KeepOnTop();
         LiveStart();
         HookMouse(true);
+        moveEase = null;
         var t = Target();
+        ShowRows(false);
         if (FennLayout.AutoHide) {
             // Fenn's notch is tucked away: a pill flies down from the top edge
             // and grows into the bubble on the way, like the notch coming out.
@@ -1547,7 +1617,7 @@ public class Bubble : Window {
         } else {
             slide.BeginAnimation(TranslateTransform.YProperty, null);
             slide.Y = 0;
-            Grow(card, t.Width, t.Height, GrowMs, new BackEase { Amplitude = size == 0 ? 0.2 : 0.32, EasingMode = EasingMode.EaseOut });
+            Grow(t.Width, t.Height, GrowMs, new BackEase { Amplitude = size == 0 ? 0.2 : 0.32, EasingMode = EasingMode.EaseOut });
             Fade(FullLayout ? (UIElement)content : compact, 1, 260, 170);
         }
     }
@@ -1686,10 +1756,35 @@ public class Bubble : Window {
         card.BeginAnimation(HeightProperty, h);
     }
 
-    static void Grow(FrameworkElement el, double w, double h, int ms, IEasingFunction ease) {
-        el.BeginAnimation(WidthProperty, new DoubleAnimation(w, TimeSpan.FromMilliseconds(ms)) { EasingFunction = ease });
-        el.BeginAnimation(HeightProperty, new DoubleAnimation(h, TimeSpan.FromMilliseconds(ms)) { EasingFunction = ease });
+    // The card's running size animation, to hand its speed on to the next one.
+    IEasingFunction moveEase;
+    double moveSeconds, fromW, fromH, toW, toH;
+    readonly System.Diagnostics.Stopwatch moveClock = new System.Diagnostics.Stopwatch();
+
+    void Move(double w, double h, double seconds, IEasingFunction easeW, IEasingFunction easeH) {
+        fromW = card.ActualWidth; fromH = card.ActualHeight; toW = w; toH = h;
+        moveEase = easeH; moveSeconds = seconds;
+        moveClock.Restart();
+        card.BeginAnimation(WidthProperty, new DoubleAnimation(w, TimeSpan.FromSeconds(seconds)) { EasingFunction = easeW });
+        card.BeginAnimation(HeightProperty, new DoubleAnimation(h, TimeSpan.FromSeconds(seconds)) { EasingFunction = easeH });
     }
+
+    void Grow(double w, double h, int ms, IEasingFunction ease) { Move(w, h, ms / 1000.0, ease, ease); }
+
+    /// Like Apple's springs: `response` is about how long it takes, in seconds, `damping` 1 has
+    /// no bounce. Turning around half way keeps the speed instead of stopping and starting over.
+    void Spring(double w, double h, double response, double damping) {
+        double vw = 0, vh = 0, t = moveClock.Elapsed.TotalSeconds, d = 0.004;
+        if (moveEase != null && t > d && t < moveSeconds) {
+            double v = (moveEase.Ease(t / moveSeconds) - moveEase.Ease((t - d) / moveSeconds)) / d;
+            vw = v * (toW - fromW); vh = v * (toH - fromH);
+        }
+        double seconds = response * 1.9;
+        Move(w, h, seconds, new SpringEase(response, damping, seconds, Part(vw, w - card.ActualWidth)), new SpringEase(response, damping, seconds, Part(vh, h - card.ActualHeight)));
+    }
+
+    // Speed as a share of the way still to go, within reason when there is hardly any left.
+    static double Part(double speed, double way) { return Math.Abs(way) < 1 ? 0 : Math.Max(-25, Math.Min(25, speed / way)); }
 
     static void Fade(UIElement el, double to, int ms, int delay = 0) {
         el.BeginAnimation(OpacityProperty, new DoubleAnimation(to, TimeSpan.FromMilliseconds(ms)) {
