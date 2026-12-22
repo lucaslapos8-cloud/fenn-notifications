@@ -767,7 +767,11 @@ public class Bubble : Window {
         if (smooth > 0.001) g.BezierTo(c + v * near, c + v * (p - 2 * b), c + v * p, true, true);
     }
 
-    static double NotchRadius(double h) { return Math.Max(0, Math.Min((h - Ear) / 2 + 4, 26)); }
+    // The corners grow with the bubble, about a third of its height with a one-line message:
+    // 22, 26, 30 and 34 for S to XL. (XS opens to the size of S.)
+    static double cornerSize = 26;
+
+    static double NotchRadius(double h) { return Math.Max(0, Math.Min((h - Ear) / 2 + 4, cornerSize)); }
     static double NotchSmoothing(double w, double h) {
         // At rest it matches Fenn's own notch.
         return Smoothing(NotchRadius(h), Math.Min(w / 2 - Ear, h - Ear)) * Math.Max(0, Math.Min(1, (h - PillH) / 24));
@@ -791,7 +795,7 @@ public class Bubble : Window {
         return g;
     }
 
-    static double CardRadius(double h) { return Math.Max(0, Math.Min(h / 2, 26)); }
+    static double CardRadius(double h) { return Math.Max(0, Math.Min(h / 2, cornerSize)); }
     static double CardSmoothing(double w, double h) { return Smoothing(CardRadius(h), Math.Min(w, h) / 2); }
 
     static Geometry CardGeometry(double w, double h) {
@@ -829,7 +833,7 @@ public class Bubble : Window {
         ShowInTaskbar = false;
         ShowActivated = false;
         ResizeMode = ResizeMode.NoResize;
-        Width = Wide * Scales[4] + Pad * 2;
+        Width = Wide * Scales[4] + Pad * 2 + Ear * 2;  // the notch's ears need room at XL too
         Height = 160 * Scales[4] + Pad;
         Left = SystemParameters.PrimaryScreenWidth / 2 - Width / 2;
         Top = 0;
@@ -1343,10 +1347,10 @@ public class Bubble : Window {
         foreach (var z in liveSizes) if (older-- > 0) { w = Math.Min(w, z[1]); h = Math.Min(h, z[2]); }
         if (!FennLayout.Notch) w = Math.Min(w, Width - 2 * Pad);
         double dpi = FennLayout.Scale(), left = LeftFor(w), top = lastY;
-        double r = Math.Min(h / 2, 26), inset = 0.35;  // its corners are plain circles, up to a third of a pixel wider than ours
+        double r = CardRadius(h), inset = 0.35;  // its corners are plain circles, up to a third of a pixel wider than ours
         if (FennLayout.Notch) {
             // Hangs from the edge: the top corners are above the window. The ears keep only the tint.
-            r = Math.Min((h - Ear) / 2 + 4, 26);
+            r = NotchRadius(h);
             left += Ear; w -= 2 * Ear; top -= 40; h += 40; inset = 0;
         }
         if (!LiveBlur.Shape(hwnd, (left + inset) * dpi, (top + inset) * dpi, (w - 2 * inset) * dpi, (h - 2 * inset) * dpi, (r - inset) * dpi, Opacity)) {
@@ -1719,6 +1723,8 @@ public class Bubble : Window {
                     string was = style;
                     style = f[1] == "glass" || f[1] == "tinted" ? f[1] : "solid";
                     int sz; if (int.TryParse(f[2], out sz)) size = Math.Max(0, Math.Min(4, sz));
+                    cornerSize = Math.Round(26 * Scales[size]);
+                    Reshape();
                     int tl; if (f.Length >= 4 && int.TryParse(f[3], out tl)) tint = Math.Max(0, Math.Min(3, tl));
                     if (style != was) { LiveStop(); if (glassOn) { glassOn = false; backdrop.Source = null; } }
                     ApplyTheme();
