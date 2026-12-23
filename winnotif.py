@@ -765,13 +765,33 @@ def _allow_foreground():
         pass
 
 
-def _com_activate(clsid, aumid, args, inputs):
+def reply(aumid, args, inputs, log, done):
+    """Hands a typed reply to the app, the way Windows' own reply field does. The app isn't
+    allowed to the front for it, and nothing else is tried: every other way would lose the
+    text. done(ok) on another thread."""
+    def work():
+        com_init()
+        clsid = toast_activator(aumid)
+        try:
+            if not clsid:
+                raise OSError("it has no activator")
+            _com_activate(clsid, aumid, args, inputs, front=False)
+            log(f"handed a reply to {aumid}", "info")
+            done(True)
+        except Exception as e:
+            log(f"reply to {aumid} not taken: {e}", "warn")
+            done(False)
+    threading.Thread(target=work, daemon=True).start()
+
+
+def _com_activate(clsid, aumid, args, inputs, front=True):
     unk = ctypes.c_void_p()
     ole32.CoCreateInstance(ctypes.byref(guid(clsid)), None, CLSCTX_LOCAL_SERVER,
                            ctypes.byref(guid(IID_INotificationActivationCallback)), ctypes.byref(unk))
     try:
         try:
-            ole32.CoAllowSetForegroundWindow(unk, None)
+            if front:
+                ole32.CoAllowSetForegroundWindow(unk, None)
         except OSError:
             pass
         items = list(inputs.items())

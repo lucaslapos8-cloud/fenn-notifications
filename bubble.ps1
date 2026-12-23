@@ -14,11 +14,12 @@
 #   emoji|<0/1>|b64 cache folder
 #   layout|<left|center|right>|<primary|secondary|cursor>|<margin>|<pill|notch>|<autohide 0/1>
 #   hide
+#   replied|id|<ok|no>|b64 what to say   (how an answer went; "no" keeps the text in the field)
 #   ncclick|id|b64 app|b64 title|b64 body   (click that notification in Windows' notification center)
 #   qswitch|id|hwnd|b64 name|b64 within   (open a chat through the app's quick switcher: Ctrl+K, name,
 #                                          the result that also names "within" (a server), Enter)
 # and it answers on stdout: ready, click|id, dismiss|id, hidden|id,
-# delete|id, history, reply|id|b64 text, action|id|index, mute|id|<15|60|forever|off>, call|id|<accept|decline|mute>,
+# delete|id, history, reply|id|b64 text|window that had the keyboard before, action|id|index, mute|id|<15|60|forever|off>, call|id|<accept|decline|mute>,
 # ncclick|id|<ok|miss|reason>, qswitch|id|<ok|miss|reason>
 
 $ErrorActionPreference = 'Stop'
@@ -791,7 +792,7 @@ public class Bubble : Window {
     int tint = 0; // Tinted strength: 0 full (almost black) .. 3 light (more see-through)
     static readonly byte[] TintAlpha = { 0xC4, 0xA6, 0x86, 0x66 };
     int size = 2;
-    bool expanded, hovering, collapsing, hoverOpen, typing;
+    bool expanded, hovering, collapsing, hoverOpen, typing, sending, noting;
     bool pinned;          // a ringing call: its buttons stay out until answered, declined or it stops
     MediaPlayer ringer;   // the call's ringtone
     DateTime collapseAt;
@@ -1123,14 +1124,22 @@ public class Bubble : Window {
         replyHint = new TextBlock { Margin = new Thickness(13, 0, 8, 1), VerticalAlignment = VerticalAlignment.Center, FontSize = 13, IsHitTestVisible = false };
         reply = new TextBox { Background = Brushes.Transparent, BorderThickness = new Thickness(0), FontSize = 13,
                               VerticalContentAlignment = VerticalAlignment.Center, Padding = new Thickness(9, 0, 9, 1) };
-        reply.TextChanged += (s, e) => replyHint.Visibility = reply.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+        reply.TextChanged += (s, e) => { replyHint.Visibility = reply.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed; caretStill = 0; };
+        reply.SelectionChanged += (s, e) => caretStill = 0;
         reply.PreviewMouseLeftButtonDown += (s, e) => StartTyping();
+        reply.PreviewKeyDown += (s, e) => {
+            // The reason it failed is showing: any key brings your text back at once.
+            if (noting && !sending && reply.Text.Length > 0) { if (replyWait != null) replyWait.Stop(); Note(null); if (e.Key == Key.Enter) e.Handled = true; }
+        };
         reply.KeyDown += (s, e) => {
             if (e.Key == Key.Enter) { e.Handled = true; SendReply(); }
-            else if (e.Key == Key.Escape) { e.Handled = true; reply.Text = ""; StopTyping(); }
+            else if (e.Key == Key.Escape && !sending) { e.Handled = true; reply.Text = ""; StopTyping(); }
         };
+        replyNote = new TextBlock { Margin = new Thickness(13, 0, 8, 1), VerticalAlignment = VerticalAlignment.Center, FontSize = 13, IsHitTestVisible = false, Opacity = 0, TextTrimming = TextTrimming.CharacterEllipsis };
         rg.Children.Add(replyHint);
         rg.Children.Add(reply);
+        rg.Children.Add(replyNote);
+        rg.Children.Add(caret);
         replyBox.Child = rg;
         replyRow.Children.Add(replyBox);
         sendBtn = new Border { Width = 30, Height = 30, CornerRadius = new CornerRadius(15), Margin = new Thickness(6, 0, 0, 0), Cursor = Cursors.Hand, ToolTip = "Send",
@@ -1226,15 +1235,18 @@ public class Bubble : Window {
         card.MouseRightButtonUp += (s, e) => Dismiss();
         Deactivated += (s, e) => {
             typing = false;
+            before = IntPtr.Zero;      // you went somewhere else yourself
             NoActivate(true);
-            if (!pinned && !hovering && reply.Text.Length == 0 && expanded && !collapsing) { hoverOpen = false; Relayout(); }
+            if (!pinned && !hovering && !sending && !noting && reply.Text.Length == 0 && expanded && !collapsing) { hoverOpen = false; Relayout(); }
         };
 
         tick = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
         int n = 0;
         tick.Tick += (s, e) => {
+            // A message that came while you were writing waits until your answer is on its way.
+            if (held != null && !Answering && !noting && !(expanded && typing)) { var h = held; held = null; Handle(h); }
             if (!IsVisible) return;
-            if (expanded && !collapsing && !hovering && !typing && !menuShown && !stackOpen && DateTime.Now >= collapseAt.AddSeconds(reply.Text.Length > 0 ? 30 : 0)) Collapse();  // a half-written reply isn't thrown away so soon
+            if (expanded && !collapsing && !hovering && !typing && !sending && !noting && !menuShown && !stackOpen && DateTime.Now >= collapseAt.AddSeconds(reply.Text.Length > 0 ? 30 : 0)) Collapse();  // a half-written reply isn't thrown away so soon
             if (++n % 10 == 0 && !typing) KeepOnTop(); // Fenn re-asserts its own topmost now and then
         };
         tick.Start();
@@ -1286,7 +1298,7 @@ public class Bubble : Window {
         CloseMenu();
         CloseStack();
         if (!expanded || collapsing) return;
-        if (pinned || typing || reply.Text.Length > 0) { ShowControls(); return; }
+        if (pinned || typing || sending || noting || reply.Text.Length > 0) { ShowControls(); return; }
         hoverOpen = listOpen = false;
         Relayout();
     }
@@ -1645,7 +1657,91 @@ public class Bubble : Window {
         if (hwnd != IntPtr.Zero) SetWindowPos(hwnd, new IntPtr(-1), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010);
     }
 
+    // ---- answering: the bubble says how it went, keeps the text if it didn't, and gives the keyboard back
+
+    [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
+    [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] static extern bool AllowSetForegroundWindow(int pid);
+    TextBlock replyNote;
+    IntPtr before;                  // the window that had the keyboard before you clicked the reply field
+    string sentId, held;            // held: the command of a message that waits
+    DispatcherTimer replyWait;
+    bool Answering { get { return sending || (typing && reply.Text.Length > 0); } }
+
+    void After(double ms, Action a) {
+        if (replyWait != null) replyWait.Stop();
+        var t = replyWait = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(ms) };
+        t.Tick += (s, e) => { t.Stop(); a(); };
+        t.Start();
+    }
+
+    void Note(string text) {
+        noting = text != null;
+        if (noting) { replyNote.Text = text; replyNote.ToolTip = text; }
+        Fade(replyNote, noting ? 1 : 0, 140); Fade(reply, noting ? 0 : 1, 140); Fade(replyHint, noting ? 0 : 1, 140);
+        sendBtn.IsHitTestVisible = !noting;
+    }
+
+    void GiveBack() {
+        if (typing && before != IntPtr.Zero && before != hwnd && GetForegroundWindow() == hwnd) SetForegroundWindow(before);
+        before = IntPtr.Zero;
+    }
+
+    void AnswerReset() {
+        if (replyWait != null) replyWait.Stop();
+        sending = false; reply.IsReadOnly = false; Note(null);
+    }
+
+    void Replied(string id, bool ok, string why) {
+        if (!sending || id != sentId) return;
+        sending = false; reply.IsReadOnly = false;
+        if (ok) {
+            reply.Text = "";
+            Note(why.Length > 0 ? why : "Sent \u2713");
+            After(why.Length > 0 ? 1700 : 620, () => { noting = false; if (current == id) Collapse(); });
+        } else {
+            Note(why.Length > 0 ? why : "It wasn't sent");
+            After(2800, () => { Note(null); collapseAt = DateTime.Now.AddSeconds(8); });
+        }
+    }
+
+    // The cursor in the reply field: glowing and gliding, like the one in the search bar.
+    readonly Canvas caret = new Canvas { IsHitTestVisible = false, Opacity = 0 };
+    Rectangle caretBar; double caretX, caretStill; TimeSpan caretLast; bool caretOn;
+
+    void CaretFrame(object s, EventArgs e) {
+        var now = ((RenderingEventArgs)e).RenderingTime;
+        double dt = Math.Min(0.05, (now - caretLast).TotalSeconds); caretLast = now;
+        if (dt <= 0) return;
+        bool show = typing && !sending && !noting && reply.IsKeyboardFocused;
+        if (!typing && !sending) { CompositionTarget.Rendering -= CaretFrame; caretOn = false; caret.Opacity = 0; return; }
+        Rect r = Rect.Empty;
+        try { r = reply.GetRectFromCharacterIndex(reply.CaretIndex); } catch { }
+        if (!show || r.IsEmpty || double.IsInfinity(r.X) || reply.SelectionLength > 0) { caret.Opacity = 0; return; }
+        caretX += (r.X - caretX) * (1 - Math.Exp(-dt * 34));
+        caretStill += dt;
+        caret.Opacity = caretStill < 0.5 ? 1 : 0.5 + 0.5 * Math.Cos((caretStill - 0.5) * 5.6);
+        caretBar.Fill = reply.Foreground;
+        foreach (UIElement c in caret.Children) Canvas.SetLeft(c, caretX + (double)((FrameworkElement)c).Tag);
+    }
+
+    void CaretStart() {
+        if (caretBar == null) {
+            Action<double, double, double, Color> glow = (x, w, h, c) => {
+                var g = new Ellipse { Width = w, Height = h, Tag = x - w / 2, Fill = new RadialGradientBrush(c, Color.FromArgb(0, c.R, c.G, c.B)) };
+                Canvas.SetTop(g, 14 - h / 2); caret.Children.Add(g);
+            };
+            glow(3, 17, 24, Color.FromArgb(0x78, 0x5A, 0xA8, 0xFF));
+            glow(-2, 14, 21, Color.FromArgb(0x70, 0xFF, 0xC4, 0x6A));
+            caretBar = new Rectangle { Width = 1.6, Height = 16, RadiusX = 0.8, RadiusY = 0.8, Tag = 0.0 };
+            Canvas.SetTop(caretBar, 6); caret.Children.Add(caretBar);
+        }
+        caretStill = 0;
+        if (!caretOn) { caretOn = true; caretX = 11; CompositionTarget.Rendering += CaretFrame; }
+    }
+
     void StopTyping() {
+        GiveBack();
         typing = false;
         NoActivate(true);
         if (!hovering) hoverOpen = false;
@@ -1653,7 +1749,11 @@ public class Bubble : Window {
     }
 
     void StartTyping() {
+        if (sending || noting) return;
+        var front = GetForegroundWindow();
+        if (front != hwnd) before = front;
         typing = true;
+        CaretStart();
         NoActivate(false);
         Activate();
         reply.Focus();
@@ -1678,7 +1778,7 @@ public class Bubble : Window {
         moreText.Foreground = new SolidColorBrush(dark ? Lighten(BlueColor(false), 0.22) : BlueColor(false));
         cText.Foreground = strong;
         replyHint.Foreground = dim;
-        reply.Foreground = strong; reply.CaretBrush = strong;
+        reply.Foreground = strong; reply.CaretBrush = Brushes.Transparent; replyNote.Foreground = strong;
         // On Glass the shader draws all of these as glass of their own.
         replyBox.Background = glassOn ? Brushes.Transparent : Overlay(0x1C); replyBox.BorderBrush = glassOn ? Brushes.Transparent : Overlay(0x26);
         sendBtn.Background = glassOn ? Brushes.Transparent : Blue(false);
@@ -2302,6 +2402,7 @@ public class Bubble : Window {
 
     public void Pop(string id, string app, string title, string body, string image, int more, double seconds, string when, string hint, string[] labels, string badge, bool muted, bool call, bool silent, string stack) {
         current = id;
+        AnswerReset();
         CloseStack();
         older.Clear();
         foreach (var m in stack.Split((char)0x1E)) {
@@ -2435,9 +2536,12 @@ public class Bubble : Window {
 
     void SendReply() {
         string t = reply.Text.Trim();
-        if (t.Length == 0) return;
-        Say("reply|" + current + "|" + Convert.ToBase64String(Encoding.UTF8.GetBytes(t)));
-        Collapse();
+        if (t.Length == 0 || sending || noting) return;
+        sending = true; sentId = current; reply.IsReadOnly = true;
+        Note("Sending\u2026");
+        AllowSetForegroundWindow(-1);      // an app that has to type it needs the front for a moment (quick.cs)
+        Say("reply|" + current + "|" + Convert.ToBase64String(Encoding.UTF8.GetBytes(t)) + "|" + (before == IntPtr.Zero ? "" : before.ToInt64().ToString()));
+        After(50000, () => Replied(sentId, false, "No answer. Look in the chat before you send it again"));
     }
 
     public void Dismiss() {
@@ -2486,6 +2590,7 @@ public class Bubble : Window {
         if (!expanded || collapsing) return;
         pinned = false;
         collapsing = true;
+        GiveBack();
         typing = false;
         NoActivate(true);
         CloseMenu();
@@ -2588,6 +2693,21 @@ public class Bubble : Window {
         try { return Encoding.UTF8.GetString(Convert.FromBase64String(b64)); } catch { return ""; }
     }
 
+    // For the tests only: writes and sends without the real mouse and keyboard.
+    void Test(string[] f) {
+        if (f[1] == "type") { hoverOpen = true; Relayout(); typing = true; CaretStart(); reply.Text = D(f[2]); }
+        else if (f[1] == "enter") SendReply();
+        else if (f[1] == "stop") StopTyping();
+        else if (f[1] == "before") before = new IntPtr(long.Parse(f[2]));
+        else if (f[1] == "click") StartTyping();
+        else if (f[1] == "state") Say("state|" + (expanded && !collapsing) + "|" + sending + "|" + noting + "|" + Convert.ToBase64String(Encoding.UTF8.GetBytes(replyNote.Text)) + "|" + replyNote.Opacity.ToString("0.0") + "|" + reply.Text.Length + "|" + (held != null) + "|" + current + "|" + reply.IsKeyboardFocused);
+        else if (f[1] == "pic") {
+            var b = new RenderTargetBitmap((int)(card.ActualWidth * 2), (int)(card.ActualHeight * 2), 192, 192, PixelFormats.Pbgra32); var v = new DrawingVisual();
+            using (var d = v.RenderOpen()) { d.DrawRectangle(new SolidColorBrush(Color.FromRgb(30, 34, 60)), null, new Rect(0, 0, card.ActualWidth, card.ActualHeight)); d.DrawRectangle(new VisualBrush(card), null, new Rect(0, 0, card.ActualWidth, card.ActualHeight)); }
+            b.Render(v); var e = new PngBitmapEncoder(); e.Frames.Add(BitmapFrame.Create(b)); using (var s = File.Create(D(f[2]))) e.Save(s);
+        }
+    }
+
     public void Handle(string line) {
         var f = line.Split('|');
         switch (f[0]) {
@@ -2610,7 +2730,12 @@ public class Bubble : Window {
                     ApplyTheme();
                 }
                 break;
+            case "replied":
+                if (f.Length >= 4) Replied(f[1], f[2] == "ok", D(f[3]));
+                break;
             case "show":
+                // You are writing an answer: it isn't pushed away. A call is.
+                if (Answering && expanded && !collapsing && f.Length > 13 && f[13] != "1" && f[1] != current) { held = line; break; }
                 if (f.Length >= 9) {
                     int more; int.TryParse(f[6], out more);
                     double secs; double.TryParse(f[7], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out secs);
@@ -2649,7 +2774,7 @@ public class Bubble : Window {
                 }
                 break;
             case "hide":
-                Collapse();
+                if (!Answering && !noting) Collapse();
                 break;
             case "ring":
                 if (f.Length >= 3) {
@@ -2667,6 +2792,9 @@ public class Bubble : Window {
             case "ncclick":
                 // ncclick|id|b64 app|b64 title|b64 body -> answers ncclick|id|<ok|miss>
                 if (f.Length >= 5) NotificationCenter.Click(f[1], D(f[2]), D(f[3]), D(f[4]));
+                break;
+            case "test":
+                if (Environment.GetEnvironmentVariable("FENN_BUBBLE_TEST") != null) Test(f);
                 break;
             case "quit":
                 Application.Current.Shutdown();

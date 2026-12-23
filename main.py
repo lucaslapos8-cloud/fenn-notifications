@@ -10,6 +10,8 @@ recent notifications and the settings."""
 
 import base64
 import ctypes
+import glob
+import json
 import os
 import re
 import subprocess
@@ -18,9 +20,16 @@ import threading
 import time
 import urllib.parse
 
+import beeperapi
+import chats
 import deeplinks
 import fenn
 import memtrim
+import quick
+import telegram
+import webchat
+import webchats
+import whatsapp
 import winnotif as wn
 
 # Fenn's protocol is UTF-8 JSON lines. Fenn sets PYTHONIOENCODING for plugins,
@@ -55,8 +64,23 @@ DEFAULTS = {"popup": True, "seconds": 6, "hide_banners": False,
             "apps_show_all": False,  # the Apps tab: every app, not just chat apps
             "nc_click": True,  # open exact chats by clicking the notification in Windows' notification center
             "quick_switch": False,  # open Discord DMs through Discord's quick switcher (Ctrl+K, name, Enter)
+            # The quick search: a shortcut drops a bar out of the island that finds any chat.
+            "quick_on": True, "quick_key": "Alt+S", "quick_preview": True,
+            # How messages are sent: "beeper" (recommended), "login" (telegram.py), "native" (only the apps themselves).
+            # What the chosen way doesn't have always goes through the apps themselves.
+            "send_way": "beeper",
+            "quick_own": True,       # chats open in the app they belong to, when it can; else in Beeper
+            "quick_discord_send": False,  # its rules forbid automation: only when switched on
+            "welcomed": "",          # the WELCOME that was shown last
+            "quick_whatsapp": True, "quick_telegram": True, "quick_discord": True,  # read their own chat lists
             "calls_muted": []}  # apps whose calls are off: no bubble, no ringtone (still in the history)
-settings = {**DEFAULTS, **(app.load("settings", {}) or {})}
+_saved = app.load("settings", None)
+settings = {**DEFAULTS, **(_saved or {})}
+settings.pop("welcome", None)
+# The welcome window (quick.cs) comes up once after the installation, and again after an update
+# that has something new to show: then this number is raised.
+WELCOME = "1.6"
+fresh_install = _saved is None
 for _a in settings.get("muted", []):
     settings["mute_until"].setdefault(_a, 0)
 settings["muted"] = []
@@ -457,6 +481,7 @@ def check_fenn_config(force=False):
     if force or line != layout_sent:
         layout_sent = line
         bubble.send(line)
+        window.send("place|" + "|".join(line.split("|")[1:4]))
 
 
 def b64(s):
@@ -516,7 +541,7 @@ def pop(note):
     info = note["info"]
     body = clip(info["body"] or info["attribution"], 220)
     inp = reply_input(note)
-    hint = (inp["hint"] or "Reply") if inp else ""
+    hint = (inp["hint"] or "Reply") if inp else "Reply" if reply_way(note)[0] else ""
     labels = chr(0x1F).join(clip(a["content"], 40) for a in bubble_buttons(note))
     call = bool(note.get("ringing"))
     if call:
@@ -685,7 +710,7 @@ def header_row(latest, group, last, many, open_):
     ], gap=10)
 
 
-TAB_NAMES = ["Bubble", "Options", "Sounds", "Calls", "Apps"]
+TAB_NAMES = ["Bubble", "Search", "Options", "Sounds", "Calls", "Apps"]
 settings_tab = 0  # which settings tab the page shows
 
 
@@ -762,6 +787,8 @@ def option_settings():
                         tooltip="Opens a new GitHub issue with the plugin and Windows version filled in"),
             fenn.button("open_readme", label="Help", icon="question",
                         tooltip="The plugin\u2019s guide on GitHub: features, app notes, limits"),
+            fenn.button("show_welcome", label="Welcome tour", icon="sparkle",
+                        tooltip="The window from the first start: what the plugin does, and the main choices"),
         ], gap=8),
     ]
 
@@ -1047,10 +1074,12 @@ def page_view():
     if settings_tab == 0:
         parts += bubble_settings()
     elif settings_tab == 1:
-        parts += option_settings()
+        parts += search_settings()
     elif settings_tab == 2:
-        parts += sound_settings()
+        parts += option_settings()
     elif settings_tab == 3:
+        parts += sound_settings()
+    elif settings_tab == 4:
         parts += call_settings()
     else:
         parts += app_settings()
@@ -1106,6 +1135,7 @@ def ingest(raw):
         image = CALL_ICON
     else:
         image = wn.sender_photo(aumid, info, cache) if settings["photos"] else wn.local_image(info["image"], cache)
+        remember_chat(aumid, info, at, image)
     return {
         "order": raw["order"], "id": raw["id"], "aumid": aumid, "tag": raw["tag"],
         "app": wn.app_name(aumid, feed),
@@ -1187,8 +1217,8 @@ def poll():
                 n["unread"] = False
                 if n.get("ringing"):
                     end_ring(n)  # answered or ended elsewhere
-            if showing in gone:
-                bubble.send("hide")
+            if showing in gone and not (showing["aumid"] == OWN_APPS["Discord"] and time.time() - showing["at"] < 60):
+                bubble.send("hide")     # (Discord takes its own away after 2.5 s: that isn't you having read it)
             draw()
 
 
@@ -1340,18 +1370,12 @@ def on_bubble(msg):
             if idx.isdigit() and int(idx) < len(buttons):
                 run_action(n, buttons[int(idx)])
     elif kind == "reply":
-        oid, _, text = arg.partition("|")
+        oid, text, before = (arg.split("|") + ["", ""])[:3]
         n = find(oid)
-        inp = reply_input(n) if n else None
-        if n and inp:
-            text = base64.b64decode(text).decode("utf-8", "replace")
-            acts = n["info"]["actions"]
-            act = (next((a for a in acts if a["input"] == inp["id"]), None)
-                   or next((a for a in acts if "reply" in (a["arguments"] + a["content"]).lower()), None))
-            if act:
-                run_action(n, act, {inp["id"]: text})
-            else:
-                app.log(f"{n['app']}: no send action for the reply box", "warn")
+        if n:
+            bubble_reply(n, base64.b64decode(text).decode("utf-8", "replace"), before)
+        else:
+            bubble.send(f"replied|{oid}|no|" + b64("This message is gone from the list"))
     elif kind == "call":
         oid, _, what = arg.partition("|")
         n = find(oid)
@@ -1383,6 +1407,954 @@ def delete_note(n):
     draw()
 
 
+# ---------------------------------------------------------------------------
+# The quick search (quick.cs): a shortcut drops a bar out of the island. It
+# finds every chat (chats.py), opens it, and sends through Beeper (beeperapi.py).
+
+book = chats.Chats(app.data_dir)
+beeper = beeperapi.Beeper(app.data_dir)
+# The networks you can log in to right here. Optional; what they say arrives in on_login.
+logins = {c.net: c(app.data_dir, lambda m, net=c.net: app._inbox.put({"type": "login", "net": net, "m": m})) for c in (telegram.Telegram, whatsapp.WhatsApp, webchat.Discord, webchat.Instagram, webchat.Messenger, webchat.Slack)}
+BEEPER_AUMID = "com.automattic.beeper.desktop"
+quick_state = ""        # "", "taken" or what went wrong
+connect_state = ""
+faces = {}              # a chat's picture: its address -> a small copy, or None
+last_query = None
+
+
+def remember_chat(aumid, info, at, image):
+    """Chats of apps outside Beeper are only known from their notifications."""
+    if aumid.lower() in wn.BEEPER_AUMIDS or not info["title"] or not is_chat_app(aumid, wn.app_name(aumid, feed)):
+        return
+    book.remember(aumid, wn.app_name(aumid, feed), deeplinks.BIDI.sub("", info["title"]), wn.click_arguments({"info": info}),
+                  info["activation"], at, image)
+
+
+def welcome_due():
+    return settings["welcomed"] != WELCOME
+
+
+def quick_first():
+    cfg = layout_line().split("|")
+    mods, key = quick.KEYS.get(settings["quick_key"], (0, 0)) if settings["quick_on"] else (0, 0)
+    return [f"look|{settings['style']}", f"place|{cfg[1]}|{cfg[2]}|{cfg[3]}", f"hotkey|{mods}|{key}", f"can|{1 if beeper.connected else 0}"]
+
+
+def quick_update():
+    """Starts, changes or stops the bar, as the settings say."""
+    if settings["quick_on"] or welcome_due():
+        window.start(quick_first())
+    else:
+        window.stop()
+
+
+def way_to_write(c, skip=()):
+    """How a message gets to a chat, the best way there is:
+    login: straight to the network, once you logged in to it here. beeper: through Beeper. whatsapp, telegram, instagram, discord: through the app itself, unseen (Courier in quick.cs).
+    reply: like a reply typed into its notification. fill: its app opens with the text. copy: its app
+    opens and the text is copied. ask: once Beeper is allowed. "": not at all."""
+    if c.readonly:
+        return ""
+    can = {"login": c.peer and c.net in logins and logins[c.net].on, "beeper": c.kind == "beeper" and beeper.connected}
+    for way in {"beeper": ("beeper", "login"), "login": ("login", "beeper")}.get(settings["send_way"], ()):
+        if can[way] and way not in skip:
+            return way
+    own = c.net if c.net in ("WhatsApp", "Telegram", "Discord", "Instagram") and own_app(c.net) else None
+    if own == "WhatsApp" and c.phone and not c.group:
+        return "whatsapp"
+    if own == "Telegram" and c.listed:
+        return "telegram"
+    if own == "Instagram" and c.channel:
+        return "instagram"
+    if own == "Discord" and c.channel and settings["quick_discord_send"]:
+        return "discord"
+    if reply_note(c):
+        return "reply"
+    if own and chats.own_link(c, "x"):
+        return "fill"
+    if c.kind == "note" or (own and chats.own_link(c)):
+        return "copy"
+    return "ask" if c.kind == "beeper" else ""
+
+
+def can_write(c):
+    """For the bar. 1: right away. 2: the app opens with it. 3: Beeper has to be allowed first. 0: no."""
+    return {"login": "1", "beeper": "1", "whatsapp": "1", "telegram": "1", "instagram": "1", "discord": "1", "reply": "1", "fill": "2", "copy": "2", "ask": "3"}.get(way_to_write(c), "0")
+
+
+def chat_of(n):
+    """The chat a notification belongs to, or None. Only when that is certain, because an answer goes there:
+    by the chat's number, or by a name that exists once and, but for Discord, the same newest message."""
+    if n.get("chat"):
+        return book.get(n["chat"])
+    title = deeplinks.BIDI.sub("", n["info"]["title"] or "").strip()
+    c = None
+    if n["aumid"].lower() in wn.BEEPER_AUMIDS:
+        link = deeplinks.chat_link(n)
+        c = book.get("b:" + urllib.parse.unquote(link.split("?")[0].split("/")[-1])) if link else None
+    else:
+        net = next((x for x in ("WhatsApp", "Telegram", "Discord", "Instagram") if own_app(x) and own_app(x).lower() == n["aumid"].lower()), None)
+        if not net or not title:
+            return None
+        pool = [x for x in book.all() if x.net == net and x.kind != "note"]
+        said = urllib.parse.unquote(" ".join([n["info"]["launch"]] + [a["arguments"] for a in n["info"]["actions"]]))
+        ids = set(re.findall(r"(\d{5,}(?:-\d+)?@(?:c\.us|s\.whatsapp\.net|g\.us|lid))", said)) if net == "WhatsApp" else set()
+        ids = {i for i in ids if i.endswith("@g.us")} or ids      # in a group the sender's number is there too
+        if ids:
+            hit = [x for x in pool if {(x.channel or "").replace("@s.whatsapp.net", "@c.us"), x.args if x.kind == "app" else None}
+                   & {i.replace("@s.whatsapp.net", "@c.us") for i in ids}]
+        else:
+            body = " ".join((n["info"]["body"] or "").split())[:60]
+            hit = [x for x in pool if x.f_name == chats.fold(title)]
+            if len(hit) == 1 and (hit[0].group or (net != "Discord" and not (len(body) > 1 and body in (hit[0].sub or "")))):
+                hit = []
+        c = hit[0] if len(hit) == 1 else None
+    if c:
+        n["chat"] = c.key
+    return c
+
+
+UNSEEN = ("whatsapp", "telegram", "instagram", "discord")
+
+
+def reply_way(n):
+    """(how an answer from the bubble gets there, the chat): like the search bar, but the notification's own reply
+    field comes before an unseen window: it can't miss the chat. ("", None): not at all."""
+    c = chat_of(n)
+    way = way_to_write(c) if c else ""
+    if way in ("login", "beeper"):
+        return way, c
+    if reply_input(n) and feed.still_present(n["id"]):
+        return "toast", c
+    if way in UNSEEN and settings["quick_on"]:
+        return way, c
+    return "", None
+
+
+def bubble_reply(n, text, before=""):
+    """An answer typed into the bubble. The bubble says how it went, and keeps the text if it didn't."""
+    def tell(ok, note=""):
+        app._inbox.put({"type": "replied", "n": n, "ok": ok, "note": note})
+    way, c = reply_way(n)
+    if way == "toast":
+        if not send_reply(n, text, tell):
+            tell(False, "This app takes no reply here. Click the message to open it")
+    elif way:
+        send_to(c, text, tell, before=before)
+    else:
+        tell(False, "No reply possible any more. Click the message to open it")
+
+
+@app.on_message("replied")
+def on_replied(msg):
+    n = msg["n"]
+    bubble.send(f"replied|{n['order']}|{'ok' if msg['ok'] else 'no'}|" + b64(msg["note"]))
+    if msg["ok"]:
+        n["unread"] = False
+        draw()
+
+
+def reply_note(c):
+    """The chat's newest notification with a reply field that Windows still has."""
+    if c.kind != "note" and not c.own and c.kind != "app":
+        return None
+    for n in notes:
+        if (n["aumid"] == c.aumid if c.aumid else n["app"] == c.net) and chats.fold(deeplinks.BIDI.sub("", n["info"]["title"] or "")) == c.f_name:
+            if reply_input(n) and feed.still_present(n["id"]):
+                return n
+    return None
+
+
+OWN_APPS = {"Telegram": "Telegram.TelegramDesktop", "Discord": "com.squirrel.Discord.Discord", "Instagram": "Facebook.InstagramBeta_8xx8rvfyw5nnt!App"}
+INSTAGRAM_ID = "akpamiohjfcnimfljfndmaldlcfphjmp"   # Instagram's app is its web page in a window of Edge
+own_apps = {}
+
+
+def own_app(net):
+    """The app of a network, if it is on this PC."""
+    if net not in own_apps:
+        a = OWN_APPS.get(net)
+        if net == "WhatsApp":
+            f = webchats.folder()
+            a = re.search(r"Packages\\([^\\]+)", f).group(1) + "!App" if f else None
+        elif net == "Instagram":
+            a = a if instagram_app() else None
+        elif a and not wn.app_folder(a):
+            a = None
+        own_apps[net] = a
+    return own_apps[net]
+
+
+def instagram_app():
+    """(Edge, the profile Instagram is installed in) or None."""
+    for d in glob.glob(os.path.expandvars(r"%LOCALAPPDATA%\Microsoft\Edge\User Data\*\Web Applications\_crx_*" + INSTAGRAM_ID + "*")):
+        for root in (os.environ.get("ProgramFiles(x86)", ""), os.environ.get("ProgramFiles", "")):
+            exe = os.path.join(root, r"Microsoft\Edge\Application\msedge.exe")
+            if os.path.isfile(exe):
+                return exe, os.path.basename(os.path.dirname(os.path.dirname(d)))
+    return None
+
+
+def instagram_command(link):
+    exe, profile = instagram_app()
+    return [exe, "--profile-directory=" + profile, "--app-id=" + INSTAGRAM_ID, "--app-launch-url-for-shortcuts-menu-item=" + link]
+
+
+def quick_rows(found, people):
+    rows = []
+    for c in found:
+        sub = c.net if people or not (c.sub and settings["quick_preview"]) else f"{c.net}  \u00b7  {c.sub}"
+        rows.append([c.key, "person" if people else "chat", c.name, sub, "" if people or not c.at else list_time(c.at), faces.get(c.img) or "", c.net,
+                     "1" if c.unread else "0", can_write(c)])
+    return rows
+
+
+def quick_query(number, people, only, text):
+    global last_query
+    last_query = (number, people, only, text)
+    found = book.search(text, only or None, limit=40, people=(lambda c: can_write(c) != "0") if people else None)
+    rows = quick_rows(found, people)
+    word = chats.fold(text)
+    if not people and len(word) >= 2 and "send message".startswith(word):
+        rows.insert(0, ["a:send", "action", "Send Message", "Write to anyone, right from here", "", "", "", "0", "0"])
+    window.send("rows|%d|%s" % (number, quick.table(rows)))
+    missing = [c for c in found[:24] if c.img and c.img not in faces]
+    if missing:
+        threading.Thread(target=find_faces, args=(missing,), daemon=True).start()
+
+
+faces_lock = threading.Lock()
+face_asked = {}         # (network, picture) -> the chat that waits for it
+
+
+def find_faces(found):
+    """Small copies of the pictures, from Beeper's own picture folder."""
+    with faces_lock:
+        wn.com_init()
+        wanted = {}
+        for c in found:
+            if c.img in faces:
+                continue
+            if c.img.startswith("login:"):          # its network has to be asked; the answer comes to on_login
+                if c.peer and c.net in logins and (c.net, c.img) not in face_asked:
+                    face_asked[c.net, c.img] = c.key
+                    wanted.setdefault(c.net, []).append({"id": c.img, "chat": c.peer[0], "hash": c.peer[1], "photo": c.img.rsplit(":", 1)[1]})
+                continue
+            path = wn._mxc_path(c.img) or c.img
+            small = None
+            try:
+                small = wn._cached_copy(path, cache, 96) if path and os.path.isfile(path) else None
+            except Exception as e:  # one bad picture doesn't stop the others
+                app.log(f"picture: {e}", "warn")
+            faces[c.img] = small
+            if small:
+                window.send(f"img|{quick.e64(c.key)}|{quick.e64(small)}")
+        for net, list_ in wanted.items():
+            logins[net].faces(list_)
+
+
+def quick_open(key, other=False):
+    """other: Shift was held, so in the app it wouldn't open in otherwise."""
+    if key == "a:connect":
+        connect_beeper()
+        return
+    c = book.get(key)
+    if not c:
+        return
+    if c.kind == "note":
+        open_noted(c)
+        return
+    own = settings["quick_own"] != other or c.kind != "beeper"
+    threading.Thread(target=open_chat, args=(c, own), daemon=True).start()
+
+
+def open_chat(c, own):
+    aumid = own_app(c.net) if own else None
+    if aumid:
+        link = chats.own_link(c)
+        if c.net == "Instagram" and link:
+            subprocess.Popen(instagram_command(link), stdin=subprocess.DEVNULL, close_fds=True)
+            return
+        if c.net == "Telegram" and c.listed and not c.user:
+            wn.com_init()
+            if not wn.main_window(wn.app_folder(aumid)):
+                wn.activate(aumid, "", "foreground", log=app.log, launch_only=True)
+            tg_waiting.append(c)
+            window.send("tgopen|" + quick.e64(c.listed))      # picked in its own list; answers "tg|..."
+            return
+        if link or c.kind != "beeper":                      # without a link: at least the app
+            wn.activate(aumid, link, "protocol" if link else "foreground", log=app.log, check=bool(link), launch_only=not link)
+            return
+    if c.kind == "beeper":
+        open_beeper(c)
+    elif c.peer and chats.web_link(c):          # a login without its app: the website, in your browser
+        app.open(chats.web_link(c))
+
+
+tg_waiting = []
+
+
+def on_telegram(f):
+    """Telegram's answers: its list, or whether it opened a chat."""
+    if f[1] == "rows":
+        found = [r.split(quick.FS) for r in quick.d64(f[2]).split(quick.RS) if r]
+        if not found:
+            return          # nothing readable right now: the list from before still holds
+        book.set_telegram([(r[0], " ".join(r[1].split())[:160], int("".join(ch for ch in r[2] if ch.isdigit()) or 0) if r[2] else 0, r[3]) for r in found if len(r) == 4])
+        on_book(None)
+        return
+    if not tg_waiting:
+        return              # its list couldn't be read: Telegram isn't running
+    c = tg_waiting.pop()
+    link = chats.own_link(c)
+    if f[1] == "opened":
+        wn.raise_window(int(f[2]))
+    elif link:
+        wn.activate(OWN_APPS["Telegram"], link, "protocol", log=app.log, check=True)
+    elif c.kind == "beeper":
+        threading.Thread(target=open_beeper, args=(c,), daemon=True).start()
+    elif f[1] == "missing":
+        wn.raise_window(int(f[2]))
+
+
+def open_noted(c):
+    """An app that is only known from its notifications: as if the last one was clicked."""
+    n = next((x for x in notes if x["aumid"] == c.aumid and chats.fold(deeplinks.BIDI.sub("", x["info"]["title"] or "")) == c.f_name), None)
+    if n:
+        open_note(n)
+        return
+    a = c.args
+    open_link_or_direct({"order": -int(a["at"] * 1000), "id": -1, "aumid": c.aumid, "app": c.net, "icon": None, "image": None, "call": False, "at": a["at"],
+                         "unread": False, "clicked": True, "tag": "",
+                         "info": {"title": c.name, "body": "", "launch": a["args"], "activation": a["act"] or "foreground", "actions": [], "inputs": [], "image": None}})
+
+
+def open_beeper(c):
+    """Right on the chat: Beeper switches to it before its window comes up."""
+    if beeper.connected:
+        try:
+            beeper.focus(c.chat_id)
+            folder = wn.app_folder(BEEPER_AUMID)
+            hwnd = wn.main_window(folder) if folder else None
+            if hwnd:
+                wn.raise_window(hwnd)
+            return
+        except beeperapi.BeeperError as e:
+            app.log(f"Beeper: {e}, using its link instead", "warn")
+    wn.activate(BEEPER_AUMID, c.link, "protocol", log=app.log, check=True)
+
+
+on_the_way = []       # (chat, text) the bar is handing to an app
+
+
+def bar_says(ok, note=""):
+    window.send(("sent|ok" if ok else "sent|no") + ("|" + quick.e64(note) if note else ""))
+
+
+def quick_send(key, text):
+    send_to(book.get(key), text, bar_says)
+
+
+@app.on_message("again")
+def on_again(msg):
+    """A way that wasn't there after all (Beeper closed, no connection): certainly nothing was sent, so the next one."""
+    send_to(msg["c"], msg["text"], msg["tell"], msg["skip"], msg["before"])
+
+
+def send_to(c, text, tell, skip=(), before=None):
+    """Sends a message the best way there is; tell(ok, note) says how it went, maybe on another thread.
+    before: it comes from the bubble, and that window had the keyboard before."""
+    way = way_to_write(c, skip) if c else ""
+
+    def next_way(why):
+        if way_to_write(c, skip + (way,)) in ("", "ask"):
+            tell(False, why)
+        else:
+            app.log(f"{c.net}: {why}, so the next way")
+            app._inbox.put({"type": "again", "c": c, "text": text, "tell": tell, "skip": skip + (way,), "before": before})
+    if way in UNSEEN:
+        aumid = own_app(c.net)
+        exe = os.path.join(wn.app_folder(aumid) or "", "Telegram.exe") if way == "telegram" else ""
+        if way == "instagram":
+            exe = quick.FS.join(instagram_command(chats.own_link(c)))
+        on_the_way.append((c, text, tell))
+        window.send("|".join(["deliver", c.net, quick.e64(c.listed or c.name), quick.e64(c.phone), quick.e64(chats.own_link(c, text) or chats.own_link(c)), quick.e64(exe), quick.e64(text), before or ""]))
+    elif way == "reply":
+        if not send_reply(reply_note(c), text, tell):
+            tell(False, "Its notification takes no reply any more")
+    elif way in ("fill", "copy"):
+        by_hand(c, text, way, tell)
+    elif way == "login":
+        # On its own thread: its program may have to start first.
+        threading.Thread(target=logins[c.net].send, args=(c.peer, text, lambda ok, why, unsent: next_way(why) if unsent else tell(ok, why)), daemon=True).start()
+    elif way == "beeper":
+        def go():
+            try:
+                beeper.send(c.chat_id, text)
+                tell(True)
+            except beeperapi.BeeperAway as e:
+                next_way(str(e))
+            except beeperapi.BeeperError as e:
+                tell(False, str(e))
+        threading.Thread(target=go, daemon=True).start()
+    else:
+        tell(False, "This chat can\u2019t be written to from here")
+
+
+def by_hand(c, text, way, tell):
+    """The last step is yours: its app opens with the text in the field, or with the text copied."""
+    if way == "fill":
+        tell(True, f"Press Enter in {c.net} to send it")
+        wn.activate(own_app(c.net), chats.own_link(c, text), "protocol", log=app.log, check=True)
+        return
+    app.copy(text)
+    tell(True, f"Copied. Paste it in {c.net} with Ctrl+V")
+    quick_open(c.key) if c.kind == "note" else threading.Thread(target=open_chat, args=(c, True), daemon=True).start()
+
+
+def on_delivered(f):
+    """Whether the app took it. If it wasn't certain, nothing was sent, and the app opens instead."""
+    c, text, tell = on_the_way.pop(0) if on_the_way else (None, "", bar_says)
+    if f[1] == "ok":
+        tell(True)
+    elif c:
+        app.log(f"{c.net}: not sent unseen ({f[2] if len(f) > 2 else 'no reason'}), opening it instead", "warn")
+        by_hand(c, text, "fill" if chats.own_link(c, "x") else "copy", tell)
+
+
+def send_reply(n, text, tell):
+    """A reply typed into a notification. False: it has no reply field."""
+    inp = reply_input(n) if n else None
+    if not inp:
+        return False
+    acts = n["info"]["actions"]
+    act = (next((a for a in acts if a["input"] == inp["id"]), None)
+           or next((a for a in acts if "reply" in (a["arguments"] + a["content"]).lower()), None))
+    if act:
+        wn.reply(n["aumid"], act["arguments"], {inp["id"]: text}, app.log,
+                 lambda ok: tell(ok, "" if ok else f"{n['app']} didn\u2019t take the reply. Click the message to open it"))
+    else:
+        app.log(f"{n['app']}: no send action for the reply box", "warn")
+    return bool(act)
+
+
+def connect_beeper():
+    global connect_state
+    connect_state = "Waiting for your answer in the browser\u2026"
+    draw()
+    beeper.connect(app.open, lambda err: app._inbox.put({"type": "connected", "error": err}))
+
+
+@app.on_message("connected")
+def on_connected(msg):
+    global connect_state
+    connect_state = msg["error"] or ""
+    window.send("wstate|on" if beeper.connected else "wstate|off|" + quick.e64(connect_state))
+    window.send(f"can|{1 if beeper.connected else 0}")
+    threading.Thread(target=read_contacts, daemon=True).start()
+    draw()
+
+
+def read_contacts():
+    """User names and phone numbers from Beeper (once allowed): what WhatsApp's and Telegram's links need. In memory only."""
+    if not beeper.connected:
+        return
+    found, cursor = {}, None
+    try:
+        for _ in range(12):
+            r = beeper._call("GET", "/v1/chats?limit=200" + ("&direction=before&cursor=" + urllib.parse.quote(cursor) if cursor else ""), timeout=30)
+            for c in r.get("items") or ():
+                who = [p for p in (c.get("participants") or {}).get("items") or () if not p.get("isSelf")]
+                if c.get("type") == "single" and who:
+                    found[c["id"]] = ((who[0].get("username") or "").lstrip("@"), re.sub(r"\D", "", who[0].get("phoneNumber") or ""))
+            cursor = r.get("oldestCursor")
+            if not r.get("hasMore") or not cursor:
+                break
+    except (beeperapi.BeeperError, KeyError, TypeError) as e:
+        app.log(f"Beeper contacts: {e}", "warn")
+    book.contacts = found
+    book.merged = None
+
+
+# ---- logging in right here (telegram.py, whatsapp.py, webchat.py), with its window (class Login in quick.cs)
+
+login_now = {}      # the network whose window is open: "net", "at" (start, keys, busy, code, password, done, failed)
+
+
+def login_step(at, *more):
+    """The login window's next page."""
+    login_now["at"] = at
+    window.send("lstate|%s|%s" % (at, quick.e64(quick.FS.join(str(x) for x in more))))
+
+
+def open_login(net):
+    login_now.update(net=net, at="start")
+    window.send("|".join(["login", "1" if app.dark else "0", net]))
+
+
+def on_login_window(f):
+    """What you did in the login window. What you typed there is passed on and never logged."""
+    net, what = f[1], f[2]
+    way = logins.get(net)
+    if not way:
+        return
+    if what == "go":
+        if way.has_keys:
+            way.login()
+        else:
+            login_step("keys", "")
+    elif what == "newkeys":
+        login_step("keys", "")
+    elif what == "keys" and len(f) > 4:
+        if way.set_keys(quick.d64(f[3]), quick.d64(f[4])):
+            way.login()
+        else:
+            login_step("keys", "The api_id is a number, the api_hash has 32 letters and digits")
+    elif what == "password" and len(f) > 3:
+        login_step("busy", "Checking\u2026")
+        way.password(quick.d64(f[3]))
+    elif what == "site":
+        app.open("https://my.telegram.org/apps")
+    elif what == "close":
+        if login_now.get("at") not in ("done", None):
+            way.stop_login()
+        login_now.clear()
+
+
+def login_news():
+    """The welcome window and the settings show who is logged in."""
+    for net, way in logins.items():
+        window.send("wlogin|%s|%s" % (net, "1" if way.on else "0"))
+    draw()
+
+
+@app.on_message("login")
+def on_login(msg):
+    """What a network's own program says."""
+    net, m, way = msg["net"], msg["m"], logins[msg["net"]]
+    what, here = m["is"], login_now.get("net") == msg["net"]
+    if what == "chats":
+        book.set_login(net, m["rows"] if way.on else None)
+        on_book(None)
+    elif what == "face":
+        key = face_asked.get((net, m["id"]))
+        faces[m["id"]] = m["path"] or None
+        if key and m["path"]:
+            window.send(f"img|{quick.e64(key)}|{quick.e64(m['path'])}")
+    elif what == "in":
+        login_note.pop(net, None)
+        if here:
+            login_step("done", m["name"])
+        login_news()
+    elif what == "out":
+        login_note[net] = "" if not m.get("left") else (f"Logged out here. {net} may still list this login for a while: you can end it in its settings." if isinstance(way, webchat.Web) else
+                           f"Logged out here, but {net} couldn\u2019t be told. Remove \u201cFenn Notifications\u201d there too, under Settings > {'Linked devices' if net == 'WhatsApp' else 'Devices'}.")
+        book.set_login(net, None)
+        for k in [k for k in faces if k and k.startswith(f"login:{net}:")]:
+            del faces[k]
+        for k in [k for k in face_asked if k[0] == net]:
+            del face_asked[k]
+        login_news()
+        on_book(None)
+    elif what in ("trouble", "log"):
+        app.log(f"{net}: {m.get('why') or m.get('text')}", "warn")
+        if m.get("what") in ("blocked", "login"):       # the account is restricted, or this version is too old: you should know
+            login_note[net] = m["why"] + "."
+            draw()
+    elif what == "ended":
+        for k in [k for k in face_asked if k[0] == net and k[1] not in faces]:
+            del face_asked[k]           # asked for again when they are on the screen again
+        if here and login_now.get("at") in ("busy", "code", "password"):
+            login_step("failed", "The connection ended", "")
+    elif here:
+        if what == "getting":
+            login_step("busy", "Getting what it needs\u2026")
+        elif what == "connecting":
+            login_step("busy", f"Connecting to {net}\u2026")
+        elif what == "qr":
+            login_step("code", m["size"], m["bits"])
+        elif what == "website":
+            login_step("busy", f"Sign in in the window that just opened. It shows the real {way.host} website, and what you type there goes only to {net}.")
+        elif what == "scanned":
+            login_step("busy", "Your phone said yes. Getting your chats\u2026")
+        elif what == "password":
+            login_step("password", m["hint"], "1" if m["wrong"] else "")
+        elif what == "failed":
+            login_step("failed", m["why"], "1" if m.get("keys") else "")
+
+
+login_note = {}         # network -> what there is to say about its login
+
+
+def login_buttons():
+    """Two buttons for every network: in and out."""
+    for net in logins:
+        def go(e, net=net):
+            open_login(net)
+
+        def out(e, net=net):
+            login_note[net] = "Logging out\u2026"
+            logins[net].logout()
+            draw()
+        app.on("login_" + net.lower())(go)
+        app.on("logout_" + net.lower())(out)
+
+
+login_buttons()
+
+
+looked = {"WhatsApp": -1e9, "Telegram": -1e9, "Discord": -1e9, "stamp": 0}
+
+
+def read_whatsapp():
+    """Its own chat list, read by a program of its own (webchats.py)."""
+    if not settings["quick_whatsapp"]:
+        book.set_whatsapp([])
+        return
+    stamp = webchats.stamp()
+    if not stamp or stamp == looked["stamp"] or time.monotonic() - looked["WhatsApp"] < 300:
+        return
+    looked["WhatsApp"], looked["stamp"] = time.monotonic(), stamp
+    try:
+        r = subprocess.run([sys.executable, os.path.join(HERE, "webchats.py")], capture_output=True, timeout=90, cwd=HERE,
+                           stdin=subprocess.DEVNULL,  # not Fenn's: Python would wait for that one forever
+                           creationflags=0x08000000 | 0x00004000)  # no window, below normal priority
+        if r.returncode:
+            app.log("WhatsApp's chat list: " + r.stderr.decode("utf-8", "replace").strip()[-200:], "warn")
+            return
+        book.set_whatsapp(json.loads(r.stdout.decode("utf-8")))
+        app._inbox.put({"type": "book"})
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as e:
+        app.log(f"WhatsApp's chat list: {type(e).__name__}", "warn")
+
+
+def show_welcome():
+    """The welcome window: what the plugin does, and the first choices. Also from Options."""
+    here = "on" if beeper.connected else "here" if os.path.isfile(chats.BEEPER_DB) else "no"
+    tones = welcome_tones()
+    window.send("|".join(["welcome", "1" if app.dark else "0", settings["style"], settings["quick_key"], quick.e64(quick.RS.join(quick.KEYS)), here,
+                          settings["send_way"], "1" if settings["hide_banners"] else "0",
+                          "no" if not own_app("Discord") else "on" if settings["quick_discord_send"] else "off",
+                          "".join("1" if way.on else "0" for way in logins.values()), "0" if fresh_install or not welcome_due() else "1",
+                          "1" if settings["sound_on"] else "0", "1" if settings["mute_windows_sounds"] else "0", "1" if settings["ring_on"] else "0",
+                          quick.e64(quick.RS.join(sound_name(k) for k in tones)), str(tones.index(settings["sound"]) if settings["sound"] in tones else -1)]))
+
+
+def welcome_tones():
+    """The first few notification sounds, for the welcome window; the chosen one is always there."""
+    keys = [k for k, _, _ in sound_library() if k != "none"]
+    return (keys[:5] if settings["sound"] in keys[:5] or settings["sound"] not in keys else keys[:4] + [settings["sound"]])
+
+
+welcome_shown = False
+
+
+def welcome_soon():
+    """Once, when nobody is in the middle of a game or a film."""
+    global welcome_shown
+    if welcome_due() and not welcome_shown and window.proc and not fullscreen_app_running() and not vm_in_front():
+        welcome_shown = True
+        show_welcome()
+
+
+def beeper_came():
+    """After "Get Beeper": looks for it now and then, so the window can go on."""
+    for _ in range(300):
+        time.sleep(4)
+        if os.path.isfile(chats.BEEPER_DB):
+            window.send("wstate|here")
+            return
+
+
+def on_welcome(f):
+    """A choice made in the welcome window: the same as in the settings."""
+    what, value = f[1], f[2] if len(f) > 2 else ""
+    if what == "style" and value in STYLES:
+        on_style({"value": {"index": STYLES.index(value)}})
+    elif what == "key" and value in quick.KEYS:
+        on_quick_key({"value": {"index": list(quick.KEYS).index(value)}})
+    elif what == "way":
+        if value in SEND_WAYS:
+            settings["send_way"] = value
+            save_settings()
+            draw()
+    elif what == "sound":
+        on_sound_on({"value": value == "1"})
+    elif what == "tone":
+        tones = welcome_tones()
+        if value.isdigit() and int(value) < len(tones):
+            settings["sound"], settings["sound_on"] = tones[int(value)], True
+            save_settings()
+            play(sound_path(settings["sound"]))
+            draw()
+    elif what == "winsound":
+        on_mute_windows_sounds({"value": value == "1"})
+    elif what == "calls":
+        on_ring_on({"value": value == "1"})
+    elif what == "banners":
+        on_hide_banners({"value": value == "1"})
+    elif what == "discord":
+        on_quick_discord_send({"value": value == "1"})
+    elif what == "connect":
+        connect_beeper()
+    elif what == "login" and value in logins:
+        open_login(value)
+    elif what == "getbeeper":
+        app.open("https://www.beeper.com/download")
+        threading.Thread(target=beeper_came, daemon=True).start()
+    elif what == "try":
+        window.send("toggle")
+    elif what == "done" and welcome_due():
+        settings["welcomed"] = WELCOME
+        save_settings()
+        refresh_book()
+        quick_update()          # stops its program again if the search is switched off
+
+
+@app.on("show_welcome")
+def on_show_welcome(e):
+    if settings["quick_on"]:
+        show_welcome()
+    else:                       # it lives in the search bar's program: switched on again for it
+        settings["quick_on"] = True
+        save_settings()
+        quick_update()
+        threading.Timer(4, lambda: app._inbox.put({"type": "quick", "line": "tour"})).start()
+
+
+def refresh_book():
+    """The lists again, where something changed; the open bar gets the news."""
+    if welcome_due():
+        return                  # nothing is read before the welcome window told what is
+    def go():
+        if book.refresh():
+            app._inbox.put({"type": "book"})
+        read_whatsapp()
+    threading.Thread(target=go, daemon=True).start()
+    for net, way in logins.items():
+        if way.on and time.monotonic() - looked.get(net + " login", -1e9) > 45:
+            looked[net + " login"] = time.monotonic()
+            threading.Thread(target=way.chats, daemon=True).start()
+    if not settings["quick_discord"]:
+        book.set_discord([])
+    elif quick_open_now and own_app("Discord") and time.monotonic() - looked["Discord"] > (3600 if book.discord else 60):
+        looked["Discord"] = time.monotonic()
+        window.send("dcread")       # says nothing unless Discord runs
+    if not settings["quick_telegram"]:
+        book.set_telegram([])
+    elif own_app("Telegram") and time.monotonic() - looked["Telegram"] > (60 if book.telegram or not quick_open_now else 5):
+        looked["Telegram"] = time.monotonic()
+        # In the tray its window is empty: with the bar open, it may open unseen for half a second.
+        folder = wn.app_folder(own_app("Telegram"))
+        window.send("tgread|" + quick.e64(os.path.join(folder, "Telegram.exe")) if folder and quick_open_now and not book.telegram else "tgread")
+
+
+@app.on_message("book")
+def on_book(msg):
+    window.send("chips|" + quick.table([["unread", "Unread"]] + [[n, n] for n, _ in book.networks()[:8]]))
+    if quick_open_now and last_query and not last_query[3]:   # not while results are on the screen
+        quick_query(*last_query)
+
+
+quick_open_now = False
+
+
+@app.on_message("quick")
+def on_quick(msg):
+    global quick_state, quick_open_now
+    f = msg["line"].split("|")
+    if f[0] == "q" and len(f) >= 5:
+        quick_query(int(f[1]), f[2] == "1", quick.d64(f[3]), quick.d64(f[4]))
+    elif f[0] == "open":
+        quick_open_now = True
+        refresh_book()
+    elif f[0] == "closed":
+        quick_open_now = False
+    elif f[0] == "go":
+        quick_open(quick.d64(f[1]), len(f) > 2 and f[2] == "1")
+    elif f[0] == "delivered":
+        on_delivered(f)
+    elif f[0] == "dc" and len(f) > 2 and f[1] == "rows":
+        found = [r.split(quick.FS) for r in quick.d64(f[2]).split(quick.RS) if r]
+        book.set_discord([(r[0], r[1]) for r in found if len(r) == 2])
+        on_book(None)
+    elif f[0] == "tg" and len(f) > 1:
+        on_telegram(f)
+    elif f[0] == "send" and len(f) >= 3:
+        quick_send(quick.d64(f[1]), quick.d64(f[2]))
+    elif f[0] == "hotkey":
+        if quick_state != ("taken" if f[1] == "taken" else ""):
+            quick_state = "taken" if f[1] == "taken" else ""
+            draw()
+    elif f[0] == "ready":
+        on_book(None)
+        welcome_soon()
+    elif f[0] == "tour":
+        show_welcome()
+    elif f[0] == "w" and len(f) > 1:
+        on_welcome(f)
+    elif f[0] == "l" and len(f) > 2:
+        on_login_window(f)
+    elif f[0] == "failed":
+        quick_state = quick.d64(f[1])
+        app.log(f"quick search: {quick_state}", "error")
+        draw()
+    elif f[0] == "error":
+        app.log("quick search: " + msg["line"][6:], "warn")
+
+
+def search_settings():
+    parts = [
+        fenn.toggle("quick_on", settings["quick_on"], label="Quick search: find any chat with a shortcut"),
+        fenn.row([
+            fenn.text("Shortcut", color="dim"),
+            fenn.chips("quick_key", list(quick.KEYS), list(quick.KEYS).index(settings["quick_key"]) if settings["quick_key"] in quick.KEYS else 0),
+        ], gap=8),
+    ]
+    if settings["quick_on"] and quick_state:
+        parts.append(fenn.text(f"{settings['quick_key']} is already used by another program. Pick another one."
+                               if quick_state == "taken" else f"The search bar isn't running: {quick_state}.", size="small", color="accent", wrap=True))
+    parts += [
+        fenn.text("Enter opens the chat, Tab writes a message to it, Esc closes. Ctrl+1, 2, \u2026 filters by app.",
+                  size="small", color="faint", wrap=True),
+        fenn.row([
+            fenn.text("Open chats in", color="dim"),
+            fenn.chips("quick_own", ["Their own app", "Beeper"], 0 if settings["quick_own"] else 1),
+        ], gap=8),
+        fenn.text("Shift+Enter opens the other one. An app that isn\u2019t here, or can\u2019t open that chat directly "
+                  "(WhatsApp groups, Snapchat), leaves it to Beeper.", size="small", color="faint", wrap=True),
+        fenn.row([
+            fenn.text("Send with", color="dim"),
+            fenn.chips("send_way", ["Beeper (recommended)", "My logins", "Only my apps"], SEND_WAYS.index(settings["send_way"]) if settings["send_way"] in SEND_WAYS else 0),
+        ], gap=8),
+        fenn.text("Also for replies in the bubble. What the chosen way doesn\u2019t have goes through the apps themselves.",
+                  size="small", color="faint", wrap=True),
+        fenn.toggle("quick_preview", settings["quick_preview"], label="Show each chat\u2019s last message"),
+    ]
+    parts.append(fenn.text("Writing: WhatsApp, Telegram and Instagram send it unseen. An app whose notification has a reply field gets "
+                           "it as a reply.",
+                           size="small", color="faint", wrap=True))
+    if webchats.folder():
+        parts.append(fenn.toggle("quick_whatsapp", settings["quick_whatsapp"], label="Chats from WhatsApp\u2019s own app"))
+    if own_app("Telegram"):
+        parts.append(fenn.toggle("quick_telegram", settings["quick_telegram"], label="Chats from Telegram\u2019s own app (while it runs)"))
+    if own_app("Discord"):
+        parts.append(fenn.toggle("quick_discord", settings["quick_discord"], label="Chats from Discord\u2019s own app (while it runs)"))
+        parts.append(fenn.toggle("quick_discord_send", settings["quick_discord_send"], label="Send in Discord unseen too (at your own risk)"))
+        parts.append(fenn.text("Discord\u2019s rules don\u2019t allow programs to act for a normal account, and it can close accounts for it. "
+                               "Off: the chat opens with your text copied, and you paste it with Ctrl+V.", size="small", color="faint", wrap=True))
+    parts.append(fenn.divider())
+    for net, way in logins.items():
+        if way.on:
+            parts.append(fenn.row([fenn.icon("check-circle", size=16, color="accent"), fenn.text(f"{net}: logged in as {way.name}", wrap=True), fenn.spacer(),
+                                   fenn.button("logout_" + net.lower(), label="Log out")], gap=8))
+        if login_note.get(net):
+            parts.append(fenn.text(login_note[net], size="small", color="faint", wrap=True))
+    left = [net for net, way in logins.items() if not way.on]
+    if left and settings["quick_on"]:           # its window lives in the search bar's program
+        parts.append(fenn.text("Log in right here (optional)"))
+        for i in range(0, len(left), 3):
+            parts.append(fenn.row([fenn.button("login_" + net.lower(), label=net) for net in left[i:i + 3]], gap=8))
+    parts.append(fenn.text("Every chat with pictures, and sending while the app is closed. All of these logins are unofficial and at your own risk: only Telegram "
+                           "officially allows them, the others can restrict or ban an account. The window tells you more before anything happens.", size="small", color="faint", wrap=True))
+    parts.append(fenn.divider())
+    if not os.path.isfile(chats.BEEPER_DB):
+        parts.append(fenn.text("Other apps\u2019 chats are found once a notification of them came by. With Beeper it finds "
+                               "every chat of the apps connected there, and can send.", size="small", color="faint", wrap=True))
+    elif beeper.connected:
+        parts += [fenn.row([fenn.icon("check-circle", size=16, color="accent"), fenn.text("Sending through Beeper is on"), fenn.spacer(),
+                            fenn.button("beeper_off", label="Disconnect")], gap=8)]
+    else:
+        parts += [
+            fenn.row([fenn.text("Send through Beeper too"), fenn.spacer(), fenn.button("beeper_on", label="Allow in Beeper")], gap=8),
+            fenn.text(connect_state or "Opens Beeper\u2019s own page, where you allow it once. Finding and opening chats works without it.",
+                      size="small", color="faint", wrap=True)]
+    if book.seen:
+        parts.append(fenn.row([fenn.text(f"{len(book.seen)} chats remembered from other apps\u2019 notifications (names only)", size="small", color="faint", wrap=True),
+                               fenn.spacer(), fenn.button("quick_forget", label="Forget")], gap=8))
+    return parts
+
+
+@app.on("quick_on")
+def on_quick_on(e):
+    settings["quick_on"] = bool(e.get("value"))
+    save_settings()
+    quick_update()
+    draw()
+
+
+@app.on("quick_key")
+def on_quick_key(e):
+    settings["quick_key"] = list(quick.KEYS)[e["value"]["index"]]
+    save_settings()
+    quick_update()
+    draw()
+
+
+SEND_WAYS = ["beeper", "login", "native"]
+
+
+@app.on("send_way")
+def on_send_way(e):
+    settings["send_way"] = SEND_WAYS[e["value"]["index"]]
+    save_settings()
+    draw()
+
+
+@app.on("quick_own")
+def on_quick_own(e):
+    settings["quick_own"] = e["value"]["index"] == 0
+    save_settings()
+    draw()
+
+
+@app.on("quick_discord_send")
+def on_quick_discord_send(e):
+    settings["quick_discord_send"] = bool(e.get("value"))
+    save_settings()
+    draw()
+
+
+@app.on("quick_whatsapp")
+@app.on("quick_telegram")
+@app.on("quick_discord")
+def on_quick_source(e):
+    settings[e["id"]] = bool(e.get("value"))
+    save_settings()
+    looked.update(WhatsApp=-1e9, Telegram=-1e9, Discord=-1e9, stamp=0)
+    refresh_book()
+    draw()
+
+
+@app.on("quick_preview")
+def on_quick_preview(e):
+    settings["quick_preview"] = bool(e.get("value"))
+    save_settings()
+    draw()
+
+
+@app.on("quick_forget")
+def on_quick_forget(e):
+    book.forget()
+    draw()
+
+
+@app.on("beeper_on")
+def on_beeper_on(e):
+    connect_beeper()
+
+
+@app.on("beeper_off")
+def on_beeper_off(e):
+    def go():
+        beeper.disconnect()
+        app._inbox.put({"type": "connected", "error": None})
+    threading.Thread(target=go, daemon=True).start()
+
+
+window = quick.Window(app.data_dir, lambda line: app._inbox.put({"type": "quick", "line": line}))
+
+
 @app.on("clear")
 def on_clear(e):
     notes.clear()
@@ -1401,6 +2373,7 @@ def on_style(e):
     settings["style"] = STYLES[e["value"]["index"]]
     save_settings()
     bubble.send(config_line())
+    window.send(f"look|{settings['style']}")
     draw()
 
 
@@ -1792,6 +2765,9 @@ def on_hello(msg):
 @app.on_message("shutdown")
 def on_shutdown(msg):
     bubble.stop()
+    window.stop()
+    for way in logins.values():
+        way.quit()
 
 
 threading.Thread(target=wn._shortcut_activators, daemon=True).start()  # warm the click path
@@ -1838,6 +2814,9 @@ def seed_click_kinds():
 
 seed_known_apps()
 seed_click_kinds()
+quick_update()
+refresh_book()
+threading.Thread(target=read_contacts, daemon=True).start()
 app.every(30, draw)  # keeps "2m ago" labels fresh
 
 _stamps = {f: os.path.getmtime(os.path.join(HERE, f)) for f in os.listdir(HERE) if f.endswith((".py", ".ps1", ".cs", ".hlsl"))}
@@ -1861,9 +2840,13 @@ def check_code():
 
 
 app.every(2, check_code)
+app.every(5, welcome_soon)
 poll()  # sets the starting point; old toasts are not replayed
 draw()
 try:
     app.run()
 finally:
     bubble.stop()
+    window.stop()
+    for way in logins.values():
+        way.quit()

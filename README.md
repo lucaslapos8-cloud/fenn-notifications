@@ -4,6 +4,13 @@ Windows notifications pop out of Fenn's island instead of the corner of the
 screen. Click one to open the chat it came from, reply right in the bubble,
 take calls, and keep a messages-style history in the island.
 
+> **New in 1.6.0:** press **Alt+S** to find any chat, open it or write to it ·
+> replies in the bubble say whether they were sent · a **welcome window** with
+> everything the plugin can do · three ways to send: through **Beeper**
+> (recommended), only through your own apps, or with optional logins.
+> The logins are unofficial and at your own risk; the Telegram one uses the
+> Telegram API. See [Privacy and network](#privacy-and-network).
+>
 > **New in 1.5.0:** a redesigned, macOS-style bubble with an **Options** menu ·
 > the reply field opens on hover · older messages of a chat **stack** under it ·
 > **Glass** bends light and is live, so is Tinted (Windows 11) · Solid is true
@@ -27,6 +34,7 @@ take calls, and keep a messages-style history in the island.
 
 - [Quick start](#quick-start)
 - [What it does](#what-it-does)
+- [Quick search](#quick-search)
 - [Opening the right chat](#opening-the-right-chat)
 - [App notes (Discord, Beeper, WhatsApp, ...)](#app-notes)
 - [Settings](#settings)
@@ -39,10 +47,16 @@ take calls, and keep a messages-style history in the island.
 
 ## Quick start
 
+After the installation a **welcome window** shows what the plugin does and asks for
+the main choices: the look, the sounds, the search shortcut, and how messages are
+sent (through Beeper, through your own logins, or only through your own apps). It
+comes up once more after an update that has something new to show. It reads no
+chat lists before you are through or skip it. **Options > Welcome tour** shows it again.
+
 1. Install it from Fenn's plugin list (**Install in Fenn**), or by hand (see
    [Requirements and install](#requirements-and-install)).
 2. Open the plugin's page in Fenn (click its tile). The settings are below
-   the notification list, in tabs: **Bubble · Options · Sounds · Calls · Apps**.
+   the notification list, in tabs: **Bubble · Search · Options · Sounds · Calls · Apps**.
 3. **No double pop-ups:** in **Options**, turn on **Hide Windows banners**.
    Windows then stops showing its own banner in the corner; notifications
    still reach the notification center, where the plugin reads them.
@@ -52,6 +66,9 @@ take calls, and keep a messages-style history in the island.
 
 ## What it does
 
+- **Quick search:** press **Alt+S** (another shortcut in the **Search** tab) and
+  a search bar drops out of the island. Type a name: **Enter** opens the chat,
+  **Tab** writes a message to it, **Esc** closes. See [Quick search](#quick-search).
 - **The bubble:** a small bubble grows out of Fenn's pill with the sender's
   photo (the app's icon on it), the name and the message, then shrinks back
   after a few seconds. **Click** it to open the chat. **Hover** to keep it
@@ -62,8 +79,12 @@ take calls, and keep a messages-style history in the island.
   edge (or *+2 more*) to lay them out, and any of them to open it, or its
   **✕** to delete it.
   **Right-click** or **✕** to dismiss.
-- **Replies** go straight to the app, like a reply typed into Windows' own
-  notification (WhatsApp included); the app sends them without opening.
+- **Replies** go the best way there is (**Search > Send with**): through Beeper or
+  a login if you have one for that chat, else through the notification's own reply
+  field, else through the app itself while its window stays unseen (Discord if you
+  switched that on, Instagram). The bubble says *Sending*, then *Sent*. If it
+  didn't work it says why and keeps your text, and the keyboard goes back to the
+  window you were in. An answer is only offered when the exact chat is certain.
 - **Calls** from any app (WhatsApp, Phone Link, Beeper, ...) show as calls: a
   green phone with the app's icon, the caller's name, and **Accept**,
   **Decline** and **Mute** in the bubble and in the list. Mute silences only
@@ -86,6 +107,38 @@ take calls, and keep a messages-style history in the island.
   The bubble follows Fenn's notch settings (position, monitor, shape, auto-hide).
 - Stays quiet over full-screen games, videos and presentations (optional).
 - Notifications you dismiss in Windows disappear here too.
+
+## Quick search
+
+- **Which chats:** WhatsApp's, Telegram's and Discord's own apps are read
+  directly (Telegram and Discord while they run). With Beeper on this PC, every chat of the apps
+  connected in it too (Instagram, Snapchat, ...); a chat both have
+  shows once. Other apps don't give out their chat list: of those it knows the
+  chats whose notifications came by since the search was switched on.
+- **Where they open:** in their own app or in Beeper (**Search > Open chats
+  in**), and **Shift+Enter** opens the other one. WhatsApp groups and Snapchat
+  can't be opened directly from outside, so those open in Beeper.
+- **Finding:** accents don't matter (*ziga* finds *Žiga*), first letters of
+  first and last name in any order, people inside of groups, and phone numbers.
+  The chats you use most come first.
+- **Keys:** arrows to choose, Enter to open, Ctrl+1, 2, ... for the app buttons
+  (**Unread** is the first).
+- **Sending:** Tab on a chat, or type *send* and choose the person after the
+  message. How it gets there depends on the app:
+  - **WhatsApp** and **Telegram** (direct chats, and Telegram's own list) and
+    **Instagram** (its app from the Microsoft Store, signed in; the chats Beeper
+    knows) send it themselves while their window stays unseen. Send is only
+    pressed when the app itself confirms the chat and its field holds exactly
+    your text; otherwise nothing is sent and the app opens for you to check.
+  - **Apps whose notification has a reply field** (Teams and others) get it as a
+    reply, while Windows still has the notification.
+  - **Discord** opens at the chat with your text copied: paste it with Ctrl+V.
+    **Search > Send in Discord unseen too** (off) makes it send like the ones
+    above. Discord's rules don't allow programs to act for a normal account, and
+    it can close accounts for it: your decision, at your own risk.
+  - Other apps open with your text copied.
+  - **Beeper**, if you allow it once (**Search > Allow in Beeper**), sends to
+    every chat it has. **Disconnect** takes it back.
 
 ## Opening the right chat
 
@@ -218,11 +271,12 @@ they have no chat to open).
 
 ## Privacy and network
 
-- Message text stays in memory only and is never written to disk. The data
+- The plugin keeps message text in memory only and never writes it to disk (the
+  website logins below have a browser cache of their own). The data
   folder (`FENN_DATA_DIR`) holds settings, cached app icons and an empty
   `reloaded` marker (the plugin restarts itself when its files change, at
   most every 25 seconds).
-- Only two kinds of downloads, both cached in the data folder: a
+- Without a login there are only two kinds of downloads, both cached in the data folder: a
   notification's picture when an app sends it as a web address, and color
   emoji from `cdn.jsdelivr.net/gh/jdecked/twemoji` (only the emoji's code is
   sent, never the message; switch off **Color emoji** to skip it).
@@ -231,6 +285,82 @@ they have no chat to open).
   messages from around the notification's arrival time, the chat list and the
   chat members' names, to find the chat. Nothing is copied or sent; Beeper's
   sign-in data is never read.
+- **Telegram login**, only if you log in under **Search**. This plugin uses the
+  Telegram API; it is unofficial and not made or approved by Telegram.
+  - You log in with a code your phone scans and, if your account has one, your
+    second password, which is used once and never saved. You need your own
+    `api_id` and `api_hash` from [my.telegram.org](https://my.telegram.org).
+  - The login **gives access to your whole account**. It is kept in
+    `telegram.key` in the data folder, encrypted by Windows for your user
+    account. Other programs running as you could still misuse it. **Log out**
+    in Search, or on your phone under Settings > Devices ("Fenn Notifications").
+  - It connects only to Telegram's servers, reads the chat list (names, user
+    names, phone numbers, the last message; in memory only), fetches the small
+    pictures of chats you see (kept in `telegram-faces`, deleted when you log
+    out) and sends what you send. It never marks anything as read, never writes
+    on its own, and nothing is used for AI training.
+  - The first login downloads the open source library Telethon and three small
+    ones it needs (1 MB) from `files.pythonhosted.org`, checked by SHA-256.
+  - Telegram says accounts that log in through unofficial apps are put under
+    observation, and it bans for spam. You use this at your own risk.
+- **WhatsApp login**, only if you log in under **Search**. It is unofficial and not
+  made or approved by WhatsApp. **WhatsApp's rules don't allow unofficial apps,
+  and it can restrict or ban your number for using one**, more likely with a new
+  number or when you write to people who don't know you. At your own risk;
+  Beeper or your WhatsApp app are the safer ways.
+  - It links this PC like WhatsApp Web, with a code your phone scans. The login
+    **opens all your chats**. Its keys are in `whatsapp.keys` in the data folder,
+    encrypted by Windows for your user account; other programs running as you
+    could still misuse them. **Log out** in Search, or on your phone under
+    Settings > Linked devices ("Fenn Notifications").
+  - `whatsapp.keys` also holds your chats' names, numbers, times and unread
+    counts, encrypted. Message texts are never written to disk. Pictures of chats
+    you see are kept in `whatsapp-faces`. Logging out deletes all of it.
+  - It connects only to WhatsApp's servers. It never marks anything as read,
+    never shows you as online, never writes on its own, only sends to chats you
+    already have, and stops at 15 messages a minute.
+  - The first login downloads its program (`fennwa.exe`, 5 MB) from this
+    plugin's GitHub releases, checked by SHA-256. Its source is in
+    [`whatsapp/`](whatsapp), under the GPL-3.0; the rest of the plugin is MIT.
+- **Discord, Instagram, Messenger and Slack logins**, only if you log in under
+  **Search**. Unofficial, and not made or approved by any of them. **Discord's
+  and Meta's rules don't allow programs that act for a normal account; they can
+  lock or ban accounts for it.** With a work account in Slack, ask your company
+  first. At your own risk.
+  - `webchat.cs` shows the network's **own website** (for Messenger
+    facebook.com) with Windows' web view. You sign in there yourself; the plugin
+    never sees your password. No official app is imitated and the page isn't
+    changed.
+  - The login **opens your whole account**. It stays in a browser profile of its
+    own (`web-<network>` in the data folder); other programs running as you could
+    misuse it. As in any browser, the website keeps cookies and a cache there,
+    which can hold messages. **Log out** deletes that profile; the network may list the login
+    for a while longer, so end it in its settings too.
+  - While it works, the website runs in an unseen window for up to three minutes
+    after the last use, with a few hundred MB of memory. The network may show you
+    as online then. The chat you write to is opened, so its messages may be marked
+    as read; other chats aren't opened on purpose.
+  - It reads the chat list the page shows (names, last line, pictures; in memory
+    only, pictures in `<network>-faces`) and sends what you send: at most 10
+    messages a minute, only after checking that the right chat is open and the
+    field holds exactly your text.
+  - The first login downloads Microsoft's WebView2 parts (10 MB) from
+    `api.nuget.org`, checked by SHA-512.
+- **Quick search** reads Beeper's chat list from the same file: names, members,
+  the last message's text (switch it off in **Search**), and how often you open
+  a chat. Once you allowed Beeper, it also asks it for user names and phone
+  numbers, which the links into WhatsApp and Telegram need. From **WhatsApp's own
+  app** it reads names, phone numbers, times and unread counts in the app's local
+  database (its messages are encrypted there and are left alone, like its keys
+  and sign-in); from **Telegram's** and **Discord's own apps** the chat list their
+  windows offer to screen readers. Each can be switched off. All of that stays in memory. For
+  other apps it writes the chat's
+  name, the app and what a click needs to `chat-list.json` in the data folder,
+  never a message; **Forget** deletes it. The bar takes pictures of what is
+  behind it like the bubble does, only while it is open.
+- **Sending** and opening through Beeper use its own interface on this PC
+  (`http://localhost:23373`), only after you allowed it on Beeper's page. The
+  key for it is stored encrypted for your Windows account (`beeper.key`).
 - **The Glass and Tinted looks** need the picture behind the bubble: a photo of
   that part of the screen when it opens and, for Glass on Windows 11, live
   pictures of the app windows there while it is out. They stay in memory, only
@@ -238,6 +368,11 @@ they have no chat to open).
   no pictures.
 - **App ringtones** are looked up in the app's install folder (read-only); one
   inside an Electron app's `app.asar` is copied into the cache.
+- **Sending through WhatsApp, Telegram, Instagram or Discord** uses their own windows the
+  way a screen reader does: it fills their text field and presses their Send
+  button. Instagram and Discord only take typed text, so their unseen window
+  gets the keyboard for a moment, while the bar says "Sending".
+  The window is see-through meanwhile, and goes back into the tray after it.
 - **Keyboard and mouse:** only on your click, and only for the
   notification-center click (Win+N, a click on the notification, the pointer
   put back) and Discord's quick switcher (Ctrl+K, the name, Enter, Esc).
@@ -269,6 +404,16 @@ they have no chat to open).
   for red and blue (the faint colour fringe), and a highlight where the rim faces
   the light. `liveglass.cs` feeds it: the app windows behind the bubble through
   Windows.Graphics.Capture, at most 90 times a second, only while it is out.
+- **Quick search:** `quick.cs` is the bar (WPF for the text, Direct3D for the
+  glass in `quick.hlsl`), compiled on your PC by `quick.py`; `chats.py` finds
+  the chats, `beeperapi.py` talks to Beeper, `webchats.py` and `leveldb.py` read
+  WhatsApp's list.
+- **Logins:** `netlogin.py` is the common part; each network runs as a program of
+  its own that ends when it isn't needed. `telegram.py` and `tgclient.py` use the
+  Telegram API through Telethon, `whatsapp.py` starts the Go program in
+  [`whatsapp/`](whatsapp) (GPL-3.0), and `webchat.py`, `webchat.cs` and
+  `webnets.js` show a network's own website. `secretbox.py` encrypts the keys
+  (DPAPI), `qr.py` draws the codes.
 - **Clicks** go to the app's toast activator (found through its package
   manifest or Start menu shortcut), a protocol link, or a packaged-app launch,
   with the notification's arguments and any reply text. The app's main window
@@ -311,6 +456,29 @@ Nook contributors). Color emoji are [Twemoji](https://github.com/jdecked/twemoji
 graphics (CC-BY 4.0, © Twitter, Inc. and other contributors), downloaded at runtime.
 
 ## Changelog
+
+**1.6.0**
+- **Quick search:** a shortcut (Alt+S) drops a search bar out of the island that
+  finds any chat, opens it, and can send a message: through WhatsApp, Telegram or
+  Instagram themselves without a login, through Discord if you switch it on, or
+  through Beeper.
+- **Three ways to send**, for the search and for replies in the bubble: Beeper
+  (recommended), your own logins, or only your own apps. What the chosen way
+  doesn't have goes through the apps themselves.
+- **WhatsApp login** (optional, against WhatsApp's rules, off until you accept the
+  risk and log in): every chat and group in the search, and sending while
+  WhatsApp is closed.
+- **Logins for Discord, Instagram, Messenger and Slack** (optional, at your own
+  risk): you sign in on the network's own website in a separate window, and the
+  search reads and writes there, unseen.
+- **Better replies in the bubble:** it says whether the message was sent, keeps
+  your text if it wasn't, gives the keyboard back, and also works for some apps
+  whose notifications have no reply field. A message that arrives while you are
+  writing waits and no longer wipes your text.
+- **Telegram login** (optional, unofficial, off until you log in): every chat with
+  its picture in the search, and sending while Telegram is closed.
+- **Welcome window** after the installation and after this update, with previews,
+  the main choices and everything else the plugin can do.
 
 **1.5.1**
 - Fixed: with Fenn's **Notch** shape and the Glass look, the bubble's edge ran
