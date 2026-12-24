@@ -74,15 +74,15 @@ class Window(object):
         self.lock = threading.RLock()
         self.proc = None
         self.on = False
-        self.first = []       # what a new one is told first
+        self.first = list     # what a new one is told first: asked for at that moment, so nothing is out of date
         self.fails = []
         self.busy = False
 
     def start(self, first):
         with self.lock:
-            self.first, self.on = list(first), True
+            self.first, self.on = first, True
             if self.proc:
-                for line in self.first:
+                for line in first():
                     self.send(line)
             elif not self.busy:
                 self.busy = True
@@ -115,7 +115,7 @@ class Window(object):
                 if not self.on:
                     return
                 p = self.proc = subprocess.Popen([exe, HERE], stdin=subprocess.PIPE, stdout=subprocess.PIPE, creationflags=NO_WINDOW)
-                for line in self.first:
+                for line in self.first():       # (whatever changed while it was starting is in here)
                     self.send(line)
         except (OSError, RuntimeError, subprocess.SubprocessError) as e:
             self.got("failed|" + e64(str(e)))

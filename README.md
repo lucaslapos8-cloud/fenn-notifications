@@ -276,6 +276,9 @@ they have no chat to open).
   folder (`FENN_DATA_DIR`) holds settings, cached app icons and an empty
   `reloaded` marker (the plugin restarts itself when its files change, at
   most every 25 seconds).
+- **Island Search** (our other plugin, if installed) can ask this one for the chat
+  list and to send a message, over a pipe on this PC. It needs a key that is in
+  `link.json` in the data folder, which only your Windows user can read.
 - Without a login there are only two kinds of downloads, both cached in the data folder: a
   notification's picture when an app sends it as a web address, and color
   emoji from `cdn.jsdelivr.net/gh/jdecked/twemoji` (only the emoji's code is
@@ -456,6 +459,17 @@ Nook contributors). Color emoji are [Twemoji](https://github.com/jdecked/twemoji
 graphics (CC-BY 4.0, © Twitter, Inc. and other contributors), downloaded at runtime.
 
 ## Changelog
+
+**1.7.0**
+- **Works together with our Island Search plugin:** with both installed there is one bar
+  for everything. Alt+S opens it right at the messages, and it sends the way you
+  chose here. Without it nothing changes.
+- **The search stays above the island.** Fenn sometimes put its own window in front
+  of the search bar.
+- **The unread dot stays on the island,** under an open search, and keeps its place.
+- **It comes out of the island like the bubbles do:** from its exact shape and place
+  (left, centre, right, any monitor, size and length, also while music makes it longer),
+  and back into it. With Fenn's notch shape the bar is a notch too.
 
 **1.6.0**
 - **Quick search:** a shortcut (Alt+S) drops a search bar out of the island that

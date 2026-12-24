@@ -24,6 +24,7 @@ import beeperapi
 import chats
 import deeplinks
 import fenn
+import link
 import memtrim
 import quick
 import telegram
@@ -467,6 +468,18 @@ def layout_line():
     return f"layout|{placement}|{monitor}|{margin:g}|{shape}|{hide}"
 
 
+def place_line():
+    """The same for the search bar, with the island's size and length (percent) for when it can't be seen."""
+    cfg = read_fenn_config()
+
+    def percent(key):
+        try:
+            return max(40.0, min(300.0, float(cfg.get(key, 100))))
+        except (TypeError, ValueError):
+            return 100.0
+    return f"place|{'|'.join(layout_line().split('|')[1:])}|{percent('notch_size'):g}|{percent('notch_length'):g}"
+
+
 def check_fenn_config(force=False):
     """Sends the layout when Fenn's settings change (or on start)."""
     global fenn_config_mtime, layout_sent
@@ -481,7 +494,7 @@ def check_fenn_config(force=False):
     if force or line != layout_sent:
         layout_sent = line
         bubble.send(line)
-        window.send("place|" + "|".join(line.split("|")[1:4]))
+    window.send(place_line())
 
 
 def b64(s):
@@ -1435,15 +1448,14 @@ def welcome_due():
 
 
 def quick_first():
-    cfg = layout_line().split("|")
-    mods, key = quick.KEYS.get(settings["quick_key"], (0, 0)) if settings["quick_on"] else (0, 0)
-    return [f"look|{settings['style']}", f"place|{cfg[1]}|{cfg[2]}|{cfg[3]}", f"hotkey|{mods}|{key}", f"can|{1 if beeper.connected else 0}"]
+    mods, key = quick.KEYS.get(settings["quick_key"], (0, 0)) if settings["quick_on"] and not search_there else (0, 0)
+    return [f"look|{settings['style']}", place_line(), f"hotkey|{mods}|{key}", f"can|{1 if beeper.connected else 0}"]
 
 
 def quick_update():
     """Starts, changes or stops the bar, as the settings say."""
-    if settings["quick_on"] or welcome_due():
-        window.start(quick_first())
+    if settings["quick_on"] or welcome_due() or search_there:      # (it also sends for the other bar)
+        window.start(quick_first)
     else:
         window.stop()
 
@@ -1621,6 +1633,77 @@ def quick_query(number, people, only, text):
     missing = [c for c in found[:24] if c.img and c.img not in faces]
     if missing:
         threading.Thread(target=find_faces, args=(missing,), daemon=True).start()
+
+
+# ---- our Island Search plugin, when it is there: one bar for everything (link.py)
+
+search_there = False
+search_left = 0.0
+
+
+def tell_search():
+    """Our shortcut (it opens the other bar, right at the messages) and the networks with chats."""
+    other.tell(hotkey=list(quick.KEYS.get(settings["quick_key"], (0, 0))) if settings["quick_on"] else [0, 0],
+               nets=[n for n, _ in book.networks()[:8]] if not welcome_due() else [])
+
+
+@app.on_message("key_again")
+def on_key_again(msg):
+    if quick_state == "taken" and not search_there:
+        quick_update()
+
+
+@app.on_message("search_here")
+def on_search_here(msg):
+    global search_there, search_left
+    if search_there != (msg["n"] > 0):
+        search_there = msg["n"] > 0
+        search_left = 0.0 if search_there else time.time()
+        tell_search()
+        quick_update()
+        draw()
+
+
+@app.on_message("search_asks")
+def on_search_asks(msg):
+    try:
+        search_asks(msg["q"], msg["answer"])
+    except Exception as e:      # the other side waits for an answer, whatever happens here
+        app.log(f"island search: {type(e).__name__} at line {e.__traceback__.tb_next.tb_lineno if e.__traceback__.tb_next else 0}", "warn")
+        msg["answer"]({"ok": False, "note": "Notifications couldn\u2019t do that"})
+
+
+def search_asks(q, answer):
+    what = q.get("do")
+    if what == "opened":
+        global quick_open_now
+        quick_open_now = True           # as if our own bar had opened: the lists are read again
+        refresh_book()
+        quick_open_now = False
+        tell_search()
+        answer({})
+    elif what == "search":
+        people = bool(q.get("people"))
+        found = book.search(str(q.get("text") or ""), q.get("only") or None, limit=min(60, int(q.get("limit") or 20)), people=(lambda c: can_write(c) in ("1", "2")) if people else None)
+        rows = [{"key": r[0], "name": r[2], "sub": r[3], "time": r[4], "img": r[5], "net": r[6], "unread": r[7] == "1", "can": r[8] in ("1", "2")} for r in quick_rows(found, people)]
+        missing = [c for c in found[:24] if c.img and c.img not in faces]
+        if missing:
+            threading.Thread(target=find_faces, args=(missing,), daemon=True).start()
+        answer({"rows": rows})
+    elif what == "faces":
+        got = {}
+        for k in q.get("keys") or ():
+            c = book.get(k)
+            if c and faces.get(c.img):
+                got[k] = faces[c.img]
+        answer({"faces": got})
+    elif what == "open" and book.get(q.get("key")):
+        quick_open(q["key"], bool(q.get("other")))
+        answer({"ok": True})
+    elif what == "send" and book.get(q.get("key")) and str(q.get("text") or "").strip():
+        send_to(book.get(q["key"]), str(q["text"]), lambda ok, note="": answer({"ok": ok, "note": note}), before=str(q.get("before") or "") or None)
+    else:
+        answer({"ok": False, "note": "This chat isn\u2019t in the list any more"})
 
 
 faces_lock = threading.Lock()
@@ -2152,6 +2235,7 @@ def refresh_book():
 @app.on_message("book")
 def on_book(msg):
     window.send("chips|" + quick.table([["unread", "Unread"]] + [[n, n] for n, _ in book.networks()[:8]]))
+    tell_search()
     if quick_open_now and last_query and not last_query[3]:   # not while results are on the screen
         quick_query(*last_query)
 
@@ -2183,6 +2267,8 @@ def on_quick(msg):
     elif f[0] == "send" and len(f) >= 3:
         quick_send(quick.d64(f[1]), quick.d64(f[2]))
     elif f[0] == "hotkey":
+        if f[1] == "taken" and time.time() - search_left < 20:      # Island Search is still letting go of it
+            threading.Timer(1.0, lambda: app._inbox.put({"type": "key_again"})).start()
         if quick_state != ("taken" if f[1] == "taken" else ""):
             quick_state = "taken" if f[1] == "taken" else ""
             draw()
@@ -2204,7 +2290,7 @@ def on_quick(msg):
 
 
 def search_settings():
-    parts = [
+    parts = ([fenn.text("Island Search is installed: its bar opens with this shortcut now, right at the messages.", size="small", color="accent", wrap=True)] if search_there else []) + [
         fenn.toggle("quick_on", settings["quick_on"], label="Quick search: find any chat with a shortcut"),
         fenn.row([
             fenn.text("Shortcut", color="dim"),
@@ -2279,6 +2365,7 @@ def search_settings():
 def on_quick_on(e):
     settings["quick_on"] = bool(e.get("value"))
     save_settings()
+    tell_search()
     quick_update()
     draw()
 
@@ -2287,6 +2374,7 @@ def on_quick_on(e):
 def on_quick_key(e):
     settings["quick_key"] = list(quick.KEYS)[e["value"]["index"]]
     save_settings()
+    tell_search()
     quick_update()
     draw()
 
@@ -2352,6 +2440,7 @@ def on_beeper_off(e):
     threading.Thread(target=go, daemon=True).start()
 
 
+other = link.Link(app.data_dir, lambda q, answer: app._inbox.put({"type": "search_asks", "q": q, "answer": answer}), lambda n: app._inbox.put({"type": "search_here", "n": n}))
 window = quick.Window(app.data_dir, lambda line: app._inbox.put({"type": "quick", "line": line}))
 
 
@@ -2766,6 +2855,7 @@ def on_hello(msg):
 def on_shutdown(msg):
     bubble.stop()
     window.stop()
+    other.close()
     for way in logins.values():
         way.quit()
 
@@ -2848,5 +2938,6 @@ try:
 finally:
     bubble.stop()
     window.stop()
+    other.close()
     for way in logins.values():
         way.quit()

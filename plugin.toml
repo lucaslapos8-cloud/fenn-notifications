@@ -10,4 +10,4 @@ accepts_files = true
 page_size = [460, 260]
 description = "Windows notifications pop out of the island instead of the screen corner, and Alt+S finds, opens and answers any chat. Works with your own apps or Beeper; optional unofficial logins (one uses the Telegram API)."
 author = "Lujlap"
-version = "1.6.0"
+version = "1.7.0"

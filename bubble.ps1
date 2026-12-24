@@ -3136,7 +3136,7 @@ public class Marker : Window {
     readonly ScaleTransform pop = new ScaleTransform(1, 1);
     readonly DispatcherTimer tick;
     string style = "none";
-    bool dark = true, shown;
+    bool dark = true, shown, covered;
     double? gapX;          // centre of the time/date gap in DIPs, when the clock shows
     int n, checkIn;
     IntPtr hwnd;
@@ -3173,7 +3173,13 @@ public class Marker : Window {
         tick = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(150) };
         int ticks = 0;
         tick.Tick += (s, e) => {
+            bool cover = Covered(), back = covered && !cover; covered = cover;
             Update();
+            if (back && shown) {        // the search went back into the pill: the dot comes up again, as softly as the first time
+                KeepOnTop();
+                BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(220)));
+                Pop(0.4);
+            }
             ticks++;
             // Fenn re-raises its own full-width window now and then; stay above it
             // (FennWatch catches those at once; this is the fallback).
@@ -3184,8 +3190,30 @@ public class Marker : Window {
         tick.Start();
     }
 
+    [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr h, uint c);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindow(string c, string t);
+
+    /// Right above Fenn's own window, and under everything else up there: it belongs to the pill, so a search bar covers both.
     public void KeepOnTop() {
-        if (shown && hwnd != IntPtr.Zero) SetWindowPos(hwnd, new IntPtr(-1), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010);
+        if (!shown || hwnd == IntPtr.Zero || Covered()) return;     // (a search bar opens above it, and stays there)
+        IntPtr over = IntPtr.Zero; int n = 0; uint fenn = (uint)FennWatch.Pid, pid;
+        for (IntPtr h = GetWindow(hwnd, 0); h != IntPtr.Zero && n++ < 500 && fenn != 0; h = GetWindow(h, 2)) {
+            GetWindowThreadProcessId(h, out pid);
+            if (pid == fenn && IsWindowVisible(h)) {
+                if (over != hwnd) SetWindowPos(hwnd, over == IntPtr.Zero ? new IntPtr(-1) : over, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010);
+                return;
+            }
+            over = h;
+        }
+        SetWindowPos(hwnd, new IntPtr(-1), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010);
+    }
+
+    /// Our search bars (this plugin's and Island Search's) lie on the pill while they are open.
+    static bool Covered() {
+        foreach (var t in new[] { "Fenn quick search", "Fenn Island Search" }) { IntPtr h = FindWindow(null, t); if (h != IntPtr.Zero && IsWindowVisible(h)) return true; }
+        return false;
     }
 
     public void Set(string newStyle, int number, Color accent, bool isDark) {
@@ -3210,6 +3238,8 @@ public class Marker : Window {
     bool Wanted() {
         // Tucked-away notch: there is no pill to put it on.
         if (style == "none" || n <= 0 || bubble.IsOut || FennLayout.AutoHide) return false;
+        // It stays as it is, and doesn't take the bar's words for the clock.
+        if (Covered()) { checkIn = 0; return shown; }
         double scale = FennLayout.Scale();
         var pill = FennLayout.Pill();
         POINT p; GetCursorPos(out p);
@@ -3273,7 +3303,7 @@ public class Marker : Window {
         shown = want;
         if (want) {
             if (!IsVisible) Show();
-            if (hwnd != IntPtr.Zero) SetWindowPos(hwnd, new IntPtr(-1), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010);
+            FennWatch.Ensure(); KeepOnTop();
             BeginAnimation(OpacityProperty, new DoubleAnimation(1, TimeSpan.FromMilliseconds(220)));
             Pop(0.4);
         } else {

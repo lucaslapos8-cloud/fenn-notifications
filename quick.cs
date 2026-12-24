@@ -283,7 +283,7 @@ sealed class Layer {
     }
 }
 
-struct Sheet { public double L, T, R, B, Rad, Show; }   // pixels in the window, radius in points
+struct Sheet { public double L, T, R, B, Rad, Show, Ear; }   // pixels in the window, radius in points
 
 // The window with the glass, and what is behind it.
 static class Glass {
@@ -312,10 +312,12 @@ static class Glass {
     [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h, int a, out int v, int size);
 
     static readonly Stopwatch clock = Stopwatch.StartNew();
-    public static double Now { get { return clock.Elapsed.TotalMilliseconds; } }
+    static readonly double slow = double.Parse(Environment.GetEnvironmentVariable("FENN_TEST_SLOW") ?? "1", CultureInfo.InvariantCulture);     // tests look at the motion slowly
+    public static double Now { get { return clock.Elapsed.TotalMilliseconds / slow; } }
     static readonly AutoResetEvent wake = new AutoResetEvent(false);
     static WndProc proc;
     static IntPtr win, above;
+    public static IntPtr Window { get { return win; } }
     static volatile bool open, dirty, frosted;
     static volatile int turn;
     public static volatile bool Works, Ready;
@@ -367,6 +369,8 @@ static class Glass {
     static volatile bool trim;
     public static void Trim() { trim = true; wake.Set(); }
     public static void Close() { open = false; wake.Set(); }
+    /// The text window moved in the order of the windows: the glass goes along at once.
+    public static void Follow() { wake.Set(); }
 
     static List<Layer> layers = new List<Layer>();
     static readonly System.Collections.Concurrent.ConcurrentDictionary<IntPtr, bool> refused = new System.Collections.Concurrent.ConcurrentDictionary<IntPtr, bool>();
@@ -510,7 +514,7 @@ static class Glass {
                 1.5f, 0.05f, f ? 0.7f : 0.9f, 1.3f,
                 17, 3.2f, 12, 0.8f,
                 f ? 0.32f : 0.40f, f ? 1 : 0.25f, f ? 1 : 0.62f, 0.34f,
-                0, 0, 0, 0 };
+                (float)s[0].Ear, 0, 0, 0 };
             to = Gpu.Back(swap);
             try {
                 Gpu.Clear(to);
@@ -678,6 +682,126 @@ static class Icons {
         g.Children.Add(new Rectangle { RadiusX = size * 0.3, RadiusY = size * 0.3, Fill = new LinearGradientBrush(UI.Hex(d[0]), UI.Hex(d[1]), 90), Stroke = UI.Brush(Color.FromArgb(0x55, 0, 0, 0)), StrokeThickness = 0.6 });
         g.Children.Add(new TextBlock { Text = d[2], FontFamily = UI.Glyphs, FontSize = size * 0.56, Foreground = UI.Brush(net == "Snapchat" ? Color.FromRgb(40, 36, 0) : Colors.White), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center });
         return g;
+    }
+}
+
+// The island itself, as it is right now: Fenn's lower window is a clean cut-out of its shape. So the bar can come out of exactly
+// that, however it is set in Fenn (place, monitor, size, length, notch or pill, tucked away) and whatever it shows (music makes it longer).
+static class Island {
+    public sealed class Shape { public double L, T, R, B; public bool Notch; }      // pixels on the screen; in a notch without its ears
+    // What is set in Fenn (from its config.toml), for when the island can't be seen.
+    public static string Side = "center", Monitor = "primary"; public static bool Notch, Hides; static double margin, size = 1, length = 1;
+    public const double Ear = 11;       // how far the notch flares out into the edge of the screen
+    /// place|left/center/right|primary/secondary/cursor|margin|pill/notch|hides itself 0/1|size %|length %
+    public static void Set(string[] f) {
+        Func<int, double, double> n = (i, no) => { double v; return f.Length > i && double.TryParse(f[i], NumberStyles.Float, CultureInfo.InvariantCulture, out v) ? v : no; };
+        if (f.Length > 3) { Side = f[1]; Monitor = f[2]; margin = n(3, 0); } Notch = f.Length > 4 && f[4] == "notch"; Hides = n(5, 0) == 1; size = n(6, 100) / 100; length = n(7, 100) / 100;
+    }
+    public static System.Windows.Forms.Screen Screen() {
+        var s = System.Windows.Forms.Screen.PrimaryScreen;
+        return Monitor == "cursor" ? System.Windows.Forms.Screen.FromPoint(System.Windows.Forms.Cursor.Position) : Monitor == "secondary" ? System.Windows.Forms.Screen.AllScreens.FirstOrDefault(x => !x.Primary) ?? s : s;
+    }
+    /// Where it rests by its settings: a pill of 140 x 34 points, in the work area of its monitor.
+    public static Shape Rest(System.Windows.Forms.Screen s, double scale) {
+        var a = s.WorkingArea; double w = 140 * size * length * scale, m = margin * scale, lo = a.Left + m, hi = Math.Max(lo, a.Right - m - w), x = lo + (hi - lo) * (Side == "left" ? 0 : Side == "right" ? 1 : 0.5), y = a.Top + (Notch ? 0 : m);
+        return new Shape { L = x, T = y, R = x + w, B = y + 34 * size * scale, Notch = Notch };
+    }
+    /// Is this the island at rest on that monitor? Open it is much bigger, and tucked away only a thin line or nothing.
+    public static bool Resting(Shape s, System.Windows.Forms.Screen on, double scale) { return s != null && s.B - s.T > 14 * scale && s.B - s.T < 80 * scale && on.Bounds.Contains((int)((s.L + s.R) / 2), (int)((s.T + s.B) / 2)); }
+    public static bool Tucked(Shape s, double scale) { return s != null && s.B - s.T <= 14 * scale; }
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindow(string c, string t);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out RECT r);
+    public static IntPtr Window { get { return FindWindow("FennBackdrop", null); } }
+    public static bool Where(out RECT r) { r = new RECT(); IntPtr h = Window; return h != IntPtr.Zero && IsWindowVisible(h) && GetWindowRect(h, out r); }
+
+    /// Looks on another thread and then calls `got` there: null when there is nothing to see.
+    public static void Look(Action<Shape> got) { ThreadPool.QueueUserWorkItem(x => { Shape s = null; try { s = Read(400); } catch { } got(s); }); }
+
+    static Shape Read(int wait) {
+        RECT at; IntPtr h = Window; if (!Glass.Works || !Where(out at) || Environment.GetEnvironmentVariable("FENN_TEST_BLIND") != null) return null;
+        using (var news = new AutoResetEvent(false)) {
+            Layer l = new Layer(h, () => { try { news.Set(); } catch { } }); IntPtr copy = IntPtr.Zero;
+            try {
+                if (!news.WaitOne(wait)) return null;
+                lock (Gpu.Lock) {
+                    if (l.Tex == IntPtr.Zero) return null;
+                    int w = l.W, hh = Math.Min(l.H, 260); copy = Gpu.Texture(w, hh, 3, 0, 0x20000); Gpu.Copy(copy, 0, 0, l.Tex, 0, 0, w, hh);
+                    var m = Gpu.Map(copy); var a = new byte[w * hh];
+                    try { var row = new byte[w * 4]; for (int y = 0; y < hh; y++) { Marshal.Copy(new IntPtr(m.Data.ToInt64() + (long)y * m.RowPitch), row, 0, row.Length); for (int x = 0; x < w; x++) a[y * w + x] = row[x * 4 + 3]; } } finally { Gpu.Unmap(copy); }
+                    var o = Outline(a, w, hh, new RECT()); double k = (at.R - at.L) / (double)w;      // (another monitor may have another scale)
+                    return new Shape { L = at.L + o.L * k, R = at.L + o.R * k, T = at.T + o.T * k, B = at.T + o.B * k, Notch = o.Notch };
+                }
+            } finally { l.Dispose(); lock (Gpu.Lock) Gpu.Free(ref copy); }
+        }
+    }
+    static Shape Outline(byte[] a, int w, int h, RECT at) {
+        int most = 0; foreach (byte b in a) if (b > most) most = b; if (most < 8) return new Shape { L = at.L, R = at.L, T = at.T, B = at.T };      // nothing there: tucked away
+        int cut = Math.Max(4, most / 2), l = w, r = -1, t = -1, bot = -1; var wide = new int[h];
+        for (int y = 0; y < h; y++) {
+            int x0 = -1, x1 = -1; for (int x = 0; x < w; x++) if (a[y * w + x] >= cut) { if (x0 < 0) x0 = x; x1 = x; }
+            if (x0 < 0) { if (t >= 0) break; continue; }
+            if (t < 0) t = y; bot = y; wide[y] = x1 - x0 + 1; l = Math.Min(l, x0); r = Math.Max(r, x1);
+        }
+                // A notch hangs from the edge, and its ears make it widest right there; a pill is widest in the middle.
+        int mid = wide[(t + bot) / 2]; bool notch = t == 0 && bot > 8 && wide[0] > mid + 3; int ears = notch ? (r - l + 1 - mid) / 2 : 0;
+        return new Shape { L = at.L + l + ears, R = at.L + r + 1 - ears, T = at.T + t, B = at.T + bot + 1, Notch = notch };
+    }
+}
+
+// Fenn puts its own windows back in front once a second, and the bar would sit under the island. Going back above it takes a few
+// milliseconds, and now and then the screen is drawn in between. So while the bar is open, its two windows belong to Fenn's: Windows
+// then moves them together, in one step. Fenn is watched as well, as the message bubbles do it, should that ever not be enough: the bar
+// goes back to right above it, under whatever else lies there, such as a bubble.
+static class Above {
+    delegate void Proc(IntPtr hook, uint ev, IntPtr h, int obj, int child, uint thread, uint time);
+    [DllImport("user32.dll")] static extern IntPtr SetWinEventHook(uint min, uint max, IntPtr mod, Proc proc, uint pid, uint tid, uint flags);
+    [DllImport("user32.dll")] static extern bool UnhookWinEvent(IntPtr hook);
+    [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr h, uint c);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+    [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int hh, uint f);
+    [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")] static extern IntPtr SetWindowLongPtr(IntPtr h, int i, IntPtr v);
+    static IntPtr isle, had, glass;
+    static readonly Proc proc = (k, e, h, o, c, t, m) => Check();       // kept here: Windows calls it as long as the hook is there
+    static Process fenn; static uint pid; static IntPtr hook, me; static double looked = -1e9;
+
+    /// On the bar's thread: the news come through its messages.
+    public static void Watch(IntPtr bar) {
+        Stop(); me = bar;
+        try {
+            if (fenn == null || fenn.HasExited) {
+                pid = 0; fenn = null; var all = Process.GetProcessesByName(Environment.GetEnvironmentVariable("FENN_ISLAND_TEST") ?? "fenn");
+                if (all.Length > 0) { fenn = all[0]; pid = (uint)fenn.Id; }
+            }
+            if (pid != 0) hook = SetWinEventHook(0x8004, 0x8004, IntPtr.Zero, proc, pid, 0, 2);     // the order of its windows changed
+        } catch { }
+        Check(); Join();
+    }
+    /// Fenn's upper window becomes the owner of both. Never of a hidden bar: with its owner Windows would hand Fenn the keyboard.
+    static void Join() {
+        if (pid == 0) return;
+        for (IntPtr h = GetWindow(me, 0); h != IntPtr.Zero; h = GetWindow(h, 2)) {
+            uint p; GetWindowThreadProcessId(h, out p); if (p != pid || !IsWindowVisible(h)) continue;
+            isle = h; had = SetWindowLongPtr(me, -8, isle); glass = Glass.Window; if (glass != IntPtr.Zero) SetWindowLongPtr(glass, -8, isle); return;
+        }
+    }
+    static void Part() {
+        if (isle == IntPtr.Zero) return;
+        SetWindowLongPtr(me, -8, had); if (glass != IntPtr.Zero) SetWindowLongPtr(glass, -8, IntPtr.Zero); isle = glass = IntPtr.Zero;
+    }
+    public static void Stop() { Part(); me = IntPtr.Zero; if (hook != IntPtr.Zero) { UnhookWinEvent(hook); hook = IntPtr.Zero; } }
+    /// With every picture, should some news not come: a handful of windows, no work.
+    public static void Again() { if (Glass.Now - looked > 5) Check(); }
+    static void Check() {
+        looked = Glass.Now; if (me == IntPtr.Zero || pid == 0) return;
+        IntPtr over = IntPtr.Zero; int n = 0;
+        for (IntPtr h = GetWindow(me, 0); h != IntPtr.Zero && h != me && n++ < 500; h = GetWindow(h, 2)) {
+            uint p; GetWindowThreadProcessId(h, out p);
+            if (p != pid || !IsWindowVisible(h)) { over = h; continue; }
+            SetWindowPos(me, over == IntPtr.Zero ? new IntPtr(-1) : over, 0, 0, 0, 0, 0x0613); Glass.Follow(); return;      // no move, no size, no focus
+        }
     }
 }
 
@@ -1889,7 +2013,7 @@ sealed class Quick : Window {
     [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int hh, uint f);
     [DllImport("psapi.dll")] static extern bool EmptyWorkingSet(IntPtr p);
 
-    const double WinW = 780, WinH = 640, BarW = 600, BarH = 58, BarX = (WinW - BarW) / 2, BarY = 12, Gap = 10, ChipsH = 46, MaxRows = 7;
+    const double WinW = 780, WinH = 640, BarW = 600, BarX = (WinW - BarW) / 2, Gap = 10, ChipsH = 46, MaxRows = 7;
     public static StreamWriter Out;
     public static void Say(string s) { try { lock (Out) { Out.WriteLine(s); Out.Flush(); } } catch { } }
     public static string E64(string s) { return Convert.ToBase64String(Encoding.UTF8.GetBytes(s ?? "")); }
@@ -1918,8 +2042,8 @@ sealed class Quick : Window {
     int chosen, asked, answered;
     bool isOpen, closing, composing, sending, canSend, mouseMoved;
     Entry person;
-    string look = "glass", placement = "center", monitor = "primary";
-    double margin, scale = 1, last, closeAt = -1, birth;
+    string look = "glass";
+    double scale = 1, last, closeAt = -1, birth;
     int barsFrame;
     HwndSource src;
     IntPtr hwnd;
@@ -1934,7 +2058,7 @@ sealed class Quick : Window {
         Width = WinW; Height = WinH; Left = -20000; Top = -20000; ShowActivated = false; UseLayoutRounding = false;
         TextOptions.SetTextRenderingMode(this, TextRenderingMode.Grayscale); TextOptions.SetTextFormattingMode(this, TextFormattingMode.Ideal);
         Content = root;
-        UI.Put(root, listFill, 0, 0); UI.Put(root, barFill, 0, 0); UI.Put(root, list, 0, 0); UI.Put(root, bar, 0, 0);
+        UI.Put(root, listFill, 0, 0); UI.Put(root, barFill, 0, 0); UI.Put(root, notchFill, 0, 0); UI.Put(root, list, 0, 0); UI.Put(root, bar, 0, 0);
         list.Width = bar.Width = WinW; list.Height = bar.Height = WinH; list.Clip = listClip; bar.Clip = barClip;
         list.Background = bar.Background = Brushes.Transparent;
         UI.Put(list, rows, BarX + 8, 0); rows.Width = RowView.W; rows.Clip = rowsClip; rows.Background = Brushes.Transparent; rows.Children.Add(plate);
@@ -1986,7 +2110,7 @@ sealed class Quick : Window {
         var f = line.Split('|');
         switch (f[0]) {
             case "look": look = f[1]; break;
-            case "place": if (f.Length > 3) { placement = f[1]; monitor = f[2]; double.TryParse(f[3], NumberStyles.Float, CultureInfo.InvariantCulture, out margin); } break;
+            case "place": Island.Set(f); break;
             case "hotkey":
                 if (hotOn) UnregisterHotKey(hwnd, 1);
                 hotOn = false;
@@ -2033,14 +2157,12 @@ sealed class Quick : Window {
 
     void Open() {
         began = Glass.Now;
-        var screens = System.Windows.Forms.Screen.AllScreens;
-        var s = System.Windows.Forms.Screen.PrimaryScreen;
-        if (monitor == "cursor") s = System.Windows.Forms.Screen.FromPoint(System.Windows.Forms.Cursor.Position);
-        else if (monitor == "secondary") s = screens.FirstOrDefault(x => !x.Primary) ?? s;
+        var s = on = Island.Screen(); var area = s.WorkingArea;
         scale = src.CompositionTarget.TransformToDevice.M11;
-        int w = (int)Math.Round(WinW * scale), h = (int)Math.Round(Math.Min(WinH * scale, s.Bounds.Height));
-        int x0 = s.Bounds.Left + (s.Bounds.Width - w) / 2, y0 = s.Bounds.Top;
+        int w = (int)Math.Round(WinW * scale), h = (int)Math.Round(Math.Min(WinH * scale, s.Bounds.Bottom - area.Top)); var rest = Island.Rest(s, scale);
+        int x0 = Island.Side == "left" ? area.Left : Island.Side == "right" ? area.Right - w : (int)Math.Round((rest.L + rest.R - w) / 2), y0 = area.Top;
         place = new RECT { L = x0, T = y0, R = x0 + w, B = y0 + h };
+        Take(rest); notch = Island.Notch; if (!closing) { tucked = Island.Hides; known = false; } BarY = pt; BarH = notch ? 62 : 58; Drop = notch ? 2 : 0; fadeAt = 0;
         bool live = Glass.Works && look != "solid" && !SystemParameters.HighContrast;
         byte[] px = null;
         if (live && !isOpen) try {
@@ -2063,22 +2185,21 @@ sealed class Quick : Window {
 
         if (!closing) {
             // From Fenn's pill at the edge of the screen.
-            double edge = placement == "left" ? place.L * -1.0 / scale + (s.Bounds.Left / scale) + 90 : placement == "right" ? (s.Bounds.Right - place.L) / scale - 90 : WinW / 2;
-            center.Jump(edge); bw.Jump(62); bt.Jump(margin); bh.Jump(30); lw.Jump(BarW / 2 * 0.82); lh.Jump(BarH * 0.6); lt.Jump(BarY + 8);
+            Born(); lw.Jump(BarW / 2 * 0.82); lh.Jump(BarH * 0.6); lt.Jump(BarY + 8);
             foreach (var q in new[] { ink, inkList, show, showList, plateOn, noteOn, shake }) q.Jump(0);
             show.Jump(1);
         }
         bw.Set(0.46, 0.66); bt.Set(0.46, 0.68); bh.Set(0.42, 0.72); lw.Set(0.46, 0.74); lt.Set(0.44, 0.78); show.Set(0.12, 1); ink.Set(0.30, 1);
-        center.To = WinW / 2; bw.To = BarW / 2; bt.To = BarY; bh.To = BarH; ink.To = 1; show.To = 1; noteOn.To = 0;
+        center.To = MidFor(BarW / 2); bw.To = BarW / 2; bt.To = BarY; bh.To = BarH; ink.To = 1; show.To = 1; noteOn.To = 0;
         closing = listOut = false; closeAt = -1; mouseMoved = false; sending = false; birth = Glass.Now; barsFrame = 0;
         mouseAt = Mouse.GetPosition(this);
         filter = ""; Compose(false, null, false); mode.Jump(0);
         search.Box.Text = ""; msg.Box.Text = who.Box.Text = "";
-        isOpen = true; held = true; frames = 0;
+        isOpen = true; held = true; frames = 0; LookAtIsland();
         if (live) Glass.Open(hwnd, place, scale, look == "tinted", px); else Glass.Close();
         Tick();
         if (!IsVisible) Show();
-        SetWindowPos(hwnd, new IntPtr(-1), place.L, place.T, place.R - place.L, place.B - place.T, 0x0040);
+        SetWindowPos(hwnd, new IntPtr(-1), place.L, place.T, place.R - place.L, place.B - place.T, 0x0040); Above.Watch(hwnd);
         Front();
         Keyboard.Focus(search.Box);
         CompositionTarget.Rendering -= OnFrame; last = Glass.Now; CompositionTarget.Rendering += OnFrame;
@@ -2123,7 +2244,7 @@ sealed class Quick : Window {
         closing = true; closeAt = Glass.Now;
         foreach (var q in new[] { bw, bt, bh }) q.Set(0.30, 1);
         lt.Set(0.26, 1); lw.Set(0.28, 1); lh.Set(0.26, 1); ink.Set(0.12, 1); inkList.Set(0.10, 1);
-        bw.To = 62; bt.To = margin; bh.To = 30; ink.To = inkList.To = 0; noteOn.To = 0;
+        fadeAt = 0; Home(); LookAtIsland(); ink.To = inkList.To = 0; noteOn.To = 0;
         lt.To = BarY; lh.To = BarH * 0.6; lw.To = BarW / 2 * 0.7; showList.Set(0.14, 1); showList.To = 0; plateOn.To = 0;
         Say("closed");
     }
@@ -2135,13 +2256,17 @@ sealed class Quick : Window {
         for (int i = 0; i < 12; i++) e.Add(new Entry { Key = "x" + i, Kind = "chat", Name = "Warm up", Sub = "text", Time = "12:00", Img = "", Net = "WhatsApp", CanSend = true });
         viewH = 12 * RowView.H; Fill(e, true); last = Glass.Now; Tick(); Show();
         var t = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
-        t.Tick += (s, a) => { t.Stop(); if (!isOpen) Gone(); };
+        t.Tick += (s, a) => {
+            if (isOpen) { t.Stop(); return; }
+            if (now.Count == 0) { t.Stop(); Gone(); return; }       // empty again before it goes, or the window would come back with this picture
+            Fill(new List<Entry>(), true); foreach (var q in new[] { showList, inkList, show, ink, plateOn }) q.Jump(0); Tick();
+        };
         t.Start();
     }
 
     System.Windows.Threading.DispatcherTimer idle;
     void Gone() {
-        CompositionTarget.Rendering -= OnFrame;
+        Above.Stop(); CompositionTarget.Rendering -= OnFrame;
         isOpen = closing = listOut = false;
         Glass.Close();
         base.Hide();
@@ -2155,9 +2280,42 @@ sealed class Quick : Window {
         idle.Stop(); idle.Start();
     }
 
+    /// The outline of a notch, `x` to `r` without its ears.
+    static Geometry NotchLine(double x, double r, double b, double rad) {
+        var g = new StreamGeometry(); double e = Island.Ear;
+        using (var c = g.Open()) {
+            c.BeginFigure(new Point(x - e, 0), true, false); c.ArcTo(new Point(x, e), new Size(e, e), 0, false, SweepDirection.Clockwise, true, true); c.LineTo(new Point(x, b - rad), true, true);
+            c.ArcTo(new Point(x + rad, b), new Size(rad, rad), 0, false, SweepDirection.Counterclockwise, true, true); c.LineTo(new Point(r - rad, b), true, true); c.ArcTo(new Point(r, b - rad), new Size(rad, rad), 0, false, SweepDirection.Counterclockwise, true, true);
+            c.LineTo(new Point(r, e), true, true); c.ArcTo(new Point(r + e, 0), new Size(e, e), 0, false, SweepDirection.Clockwise, true, true);
+        }
+        g.Freeze(); return g;
+    }
+    readonly System.Windows.Shapes.Path notchFill = new System.Windows.Shapes.Path { Fill = Brushes.Black, Stroke = UI.Brush(Color.FromArgb(0x30, 255, 255, 255)), StrokeThickness = 0.8, Visibility = Visibility.Collapsed };
+
+    // ---- out of the island and back into it
+    static double BarY = 0, BarH = 58, Drop = 0;       // it rests right on the island, like the message bubbles; in a notch the words sit a little lower
+    double pl, pt, pr, pb; bool notch, tucked, known; System.Windows.Forms.Screen on; double fadeAt;
+    /// The middle of something `half` as wide as it is long, on the island's side of the screen.
+    double MidFor(double half) { return Island.Side == "left" ? pl + half : Island.Side == "right" ? pr - half : (pl + pr) / 2; }
+    void Take(Island.Shape s) { pl = (s.L - place.L) / scale; pr = (s.R - place.L) / scale; pt = (s.T - place.T) / scale; pb = (s.B - place.T) / scale; }
+    void Born() { center.Jump((pl + pr) / 2); bw.Jump((pr - pl) / 2); bh.Jump(pb - pt); bt.Jump(tucked ? -(pb - pt) - 6 : pt); }
+    /// The real outline comes a moment later (15 to 40 ms), before anything moves.
+    void LookAtIsland() {
+        double b = began; Island.Look(x => Dispatcher.BeginInvoke(new Action(() => {
+            if (b != began || !isOpen) return; if (closing) { if (Island.Resting(x, on, scale) && !tucked) { Take(x); Home(); } return; }
+            if (known || !held) { if (Island.Resting(x, on, scale)) Take(x); return; }
+            known = true; if (Island.Tucked(x, scale)) tucked = true; else if (Island.Resting(x, on, scale)) { Take(x); tucked = false; }
+            Born(); Settle();
+        }), System.Windows.Threading.DispatcherPriority.Send));
+    }
+    /// To where the island is.
+    void Home() { center.To = (pl + pr) / 2; bw.To = (pr - pl) / 2; bh.To = pb - pt; if (!tucked) bt.To = pt; }
+
+    void Settle() { bt.To = BarY; bh.To = BarH; bw.To = BarW / 2; center.To = MidFor(BarW / 2); }
+
     // ---- moving -----------------------------------------------------------------
     readonly List<double> beats = new List<double>();
-    void OnFrame(object s, EventArgs e) { if (testing) beats.Add(Glass.Now); Tick(); }
+    void OnFrame(object s, EventArgs e) { if (testing) beats.Add(Glass.Now); Above.Again(); Tick(); }
     public static bool Testing { get { return testing; } }
     static readonly bool testing = Environment.GetEnvironmentVariable("FENN_QUICK_TEST") != null;
 
@@ -2166,30 +2324,36 @@ sealed class Quick : Window {
         // Getting ready (loading, the first picture, the window) takes a moment. The motion starts after it, not during it.
         if (held) {
             frames++;
-            if (frames < 3 || (!plain && !Glass.Ready && t - began < 400)) dt = 0;
+            if (frames < 3 || (!plain && !Glass.Ready && t - began < 400) || (!known && Glass.Works && t - began < 130)) dt = 0;
             else { held = false; birth = t; dt = 0.008; Later(); }
         }
-        foreach (var q in all) q.Step(dt);
-        if (closing && t - closeAt > 170) { show.Set(0.12, 1); show.To = 0; }
-        if (closing && t - closeAt > 380 || closing && show.X < 0.03 && t - closeAt > 200) { Gone(); return; }
+        bool fly = tucked && !closing && t - birth < 110;       // the island was tucked away: a pill comes down from the edge and grows on the way, like the bubbles
+        foreach (var q in all) if (!(fly && (q == bw || q == bh || q == center)) && !(q == ink && !closing && t - birth < (tucked ? 220 : 110) && search.Box.Text == "")) q.Step(dt);     // the words come once there is room for them
+        // Closing: all the way back into the shape of the island, and only there it melts away.
+        if (closing && fadeAt == 0) {
+            bool there = Math.Abs(bw.X - bw.To) < 1.5 && Math.Abs(bh.X - bh.To) < 0.8 && Math.Abs(center.X - center.To) < 1.5;
+            if (there || t - closeAt > 360) { fadeAt = t; if (tucked) { bt.Set(0.30, 1); bt.To = -(pb - pt) - 8; } else { show.Set(0.12, 1); show.To = 0; } }
+        }
+        if (closing && fadeAt > 0 && (tucked ? bt.X < -(pb - pt) || t - fadeAt > 420 : show.X < 0.03 || t - fadeAt > 220)) { Gone(); return; }
         // The list follows the bar a moment later.
         if (!closing && !listOut && t - birth > 90) { listOut = true; showList.Set(0.16, 1); showList.To = 1; inkList.Set(0.3, 1); inkList.To = 1; lt.To = BarY + BarH + Gap; lw.To = BarW / 2; Heights(); }
         if (closing) listOut = false;
 
         double mid = center.X + shake.X;
-        double bl = mid - bw.X, br = mid + bw.X, top = Math.Max(0, bt.X), bot = top + Math.Max(20, bh.X), rad = Math.Min((bot - top) / 2, 29);
-        double ll = center.X - lw.X, lr = center.X + lw.X, ltop = lt.X, lbot = ltop + Math.Max(10, lh.X), lrad = Math.Min(26, (lbot - ltop) / 2);
+        double bl = mid - bw.X, br = mid + bw.X, top = notch ? Math.Min(0, bt.X) : tucked ? bt.X : Math.Max(0, bt.X), bot = top + Math.Max(8, bh.X), rad = notch ? Math.Max(4, Math.Min((bot - top - Island.Ear) / 2 + 4, 26)) : Math.Min((bot - top) / 2, 29), off = MidFor(BarW / 2) - WinW / 2, pm = MidFor(lw.X);
+        double ll = pm - lw.X, lr = pm + lw.X, ltop = lt.X, lbot = ltop + Math.Max(10, lh.X), lrad = Math.Min(26, (lbot - ltop) / 2);
         double lshow = Math.Max(0, Math.Min(1, showList.X)), bshow = Math.Max(0, Math.Min(1, show.X));
         barClip.Rect = new Rect(bl, top, br - bl, bot - top); barClip.RadiusX = barClip.RadiusY = rad;
         listClip.Rect = new Rect(ll, ltop, lr - ll, lbot - ltop); listClip.RadiusX = listClip.RadiusY = lrad;
-        Box(barFill, bl, top, br - bl, bot - top, rad, plain ? bshow : 1); Box(listFill, ll, ltop, lr - ll, lbot - ltop, lrad, plain ? lshow : listOut ? 1 : 0);
-        if (!plain) Glass.Set(new Sheet { L = bl * scale, T = top * scale, R = br * scale, B = bot * scale, Rad = rad, Show = bshow },
+        if (notch) { barClip.Rect = new Rect(bl, top - 40, Math.Max(1, br - bl), bot - top + 40); notchFill.Visibility = plain ? Visibility.Visible : Visibility.Collapsed; if (plain) { notchFill.Data = NotchLine(bl, br, bot, rad); notchFill.Opacity = bshow; } } else notchFill.Visibility = Visibility.Collapsed;
+        Box(barFill, bl, top, br - bl, bot - top, rad, notch && plain ? 0.01 : plain ? bshow : 1); if (notch) barFill.CornerRadius = new CornerRadius(0, 0, rad, rad); Box(listFill, ll, ltop, lr - ll, lbot - ltop, lrad, plain ? lshow : listOut ? 1 : 0);
+        if (!plain) Glass.Set(new Sheet { L = bl * scale, T = top * scale, R = br * scale, B = bot * scale, Rad = rad, Show = bshow, Ear = notch ? Island.Ear : 0 },
                          new Sheet { L = ll * scale, T = ltop * scale, R = lr * scale, B = lbot * scale, Rad = lrad, Show = lshow });
         // Words don't bounce: they stay where they belong and only fade.
-        double m = Math.Max(0, Math.Min(1, mode.X)), n = Math.Max(0, Math.Min(1, noteOn.X)), i = Clamp(ink.X) * (1 - n), up = (1 - Clamp(ink.X)) * -5 + BarY;
+        double m = Math.Max(0, Math.Min(1, mode.X)), n = Math.Max(0, Math.Min(1, noteOn.X)), i = Clamp(ink.X) * (1 - n), up = (1 - Clamp(ink.X)) * -5 + BarY + Drop;
         find.Opacity = i * Clamp(1 - m * 1.8); compose.Opacity = i * Clamp(m * 1.8 - 0.8);
         find.IsHitTestVisible = m < 0.5; compose.IsHitTestVisible = m >= 0.5;
-        Move(find, shake.X - m * 14, up); Move(compose, shake.X + (1 - m) * 14, up); Move(note, BarX, BarY + 20); note.Opacity = n;
+        Move(find, off + shake.X - m * 14, up); Move(compose, off + shake.X + (1 - m) * 14, up); Move(note, BarX + off, BarY + 20 + Drop); note.Opacity = n;
         double x = BarX + 56 + UI.Width("Send", 20, FontWeights.Normal) + 10;
         Canvas.SetLeft(msgCap, x); msgCap.Width = msgW.X; Canvas.SetLeft(msg.Root, x + 11); x += msgW.X + 10;
         Canvas.SetLeft(tTo, x); x += UI.Width("to", 20, FontWeights.Normal) + 10;
@@ -2198,7 +2362,7 @@ sealed class Quick : Window {
 
         double li = Clamp(inkList.X), cy = BarY + BarH + Gap;
         chips.Opacity = rows.Opacity = li; none.Opacity = li * (now.Count == 0 ? 1 : 0);
-        Move(chips, BarX + 16, cy + 10); chips.IsHitTestVisible = chips.Visibility == Visibility.Visible;
+        Move(chips, BarX + 16 + off, cy + 10); Canvas.SetLeft(rows, BarX + 8 + off); Canvas.SetLeft(none, BarX + off); chips.IsHitTestVisible = chips.Visibility == Visibility.Visible;
         double ry = cy + (composing ? 8 : ChipsH);
         Canvas.SetTop(rows, ry); rows.Height = Math.Max(0, viewH); Canvas.SetTop(none, ry + 16);
         rowsClip.Rect = new Rect(0, 0, RowView.W, Math.Max(0, viewH)); 

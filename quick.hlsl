@@ -43,14 +43,27 @@ float Sheet(float2 pos, float4 box, float radius, out float2 c, out float2 h, ou
     return d;
 }
 
+// The notch: its upper corners are above the screen, and at the top its sides are quarter circles that curve out into the edge.
+float Ears(float2 pos, float ear, inout float d, out float2 dir) {
+    float S = Pic.z, y = (pos.y - BoxA.y) / S, x = (pos.x - (BoxA.x + BoxA.z) / 2) / S, beside = abs(x) - (BoxA.z - BoxA.x) / S / 2;
+    dir = 0;
+    if (ear <= 0 || y >= ear) return 0;
+    float2 away = float2(ear - beside, ear - y); float far = max(length(away), 0.001);
+    d = beside > ear ? beside - ear + 0.5 : ear - far;
+    dir = away / far * float2(x < 0 ? -1 : 1, 1);
+    return 1;
+}
+
 float4 glass(V v) : SV_Target {
-    float S = Pic.z;
+    float S = Pic.z, ear = Step.x;
+    float4 boxA = BoxA; if (ear > 0) boxA.y -= 40 * S;
     float2 cA, hA, cB, hB; float rA, rB;
-    float dA = GeoA.y > 0 ? Sheet(v.pos.xy, BoxA, GeoA.x, cA, hA, rA) : 1000;
+    float dA = GeoA.y > 0 ? Sheet(v.pos.xy, boxA, GeoA.x, cA, hA, rA) : 1000;
+    float2 earDir; float onEar = Ears(v.pos.xy, ear, dA, earDir);
     float dB = GeoB.y > 0 ? Sheet(v.pos.xy, BoxB, GeoB.x, cB, hB, rB) : 1000;
     // Shadows first: soft, a little lower than the glass, only outside of it.
     float2 cs, hs; float rs;
-    float sA = GeoA.y > 0 ? Sheet(v.pos.xy - float2(0, 7 * S), BoxA, GeoA.x, cs, hs, rs) : 1000;
+    float sA = GeoA.y > 0 ? Sheet(v.pos.xy - float2(0, 7 * S), boxA, GeoA.x, cs, hs, rs) : 1000;
     float sB = GeoB.y > 0 ? Sheet(v.pos.xy - float2(0, 9 * S), BoxB, GeoB.x, cs, hs, rs) : 1000;
     float shadow = 1 - (1 - More.w * GeoA.y / (1 + exp(sA / 6.5))) * (1 - More.w * GeoB.y / (1 + exp(sB / 7.5)));
     bool bar = dA < 0.6 || dA <= dB;   // the list comes out from behind the bar
@@ -60,11 +73,13 @@ float4 glass(V v) : SV_Target {
 
     float2 c = bar ? cA : cB, h = bar ? hA : hB; float r = bar ? rA : rB;
     float black = bar ? GeoA.z : GeoB.z, tint = bar ? GeoA.w : GeoB.w, frost = bar ? More.y : More.z;
-    float rimW = min(h.y * 0.62, Rim.x), ease = Pic.w;
+    float tall = ear > 0 && bar ? (BoxA.w - BoxA.y) / S / 2 : h.y, down = ear > 0 && bar ? (v.pos.y - BoxA.y) / S : c.y + h.y;
+    float rimW = min(tall * 0.62, Rim.x), ease = Pic.w;
     float reach = min(max((1 + ease) * r, rimW), min(h.x, h.y));
     float2 q = abs(c) - h + reach;
     float2 dir = q.x > 0 && q.y > 0 ? normalize(pow(abs(max(q, 0) / reach), 1 + 2.4 * ease * saturate((min(h.x, h.y) / r - 1) / 0.6)) + 0.00001) : (q.x > q.y ? float2(1, 0) : float2(0, 1));
     dir *= float2(c.x < 0 ? -1 : 1, c.y < 0 ? -1 : 1);
+    if (onEar > 0 && bar) dir = earDir;
 
     float t = saturate(-d / rimW), k = 1 - t, k4 = k * k * k * k;
     float h4 = max(1 - k4, 0.0004), height = sqrt(sqrt(h4));
@@ -87,7 +102,7 @@ float4 glass(V v) : SV_Target {
     float bright = dot(Wide.SampleLevel(Smp, uv, 0).rgb, L);
     col = lerp(col, TINT, saturate(tint + More.x * bright));
 
-    float y = saturate((c.y + h.y) / (2 * h.y) * 1.12 - 0.12);
+    float y = saturate(down / (2 * tall) * 1.12 - 0.12);
     float fade = y * y * (3 - 2 * y), seen = lerp(1, 0.02 + 0.90 * fade, black);
     col *= seen;
     float under = saturate(dot(dir, float2(0.25, 0.97))), above = saturate(dot(dir, float2(-0.6, -0.8)));
